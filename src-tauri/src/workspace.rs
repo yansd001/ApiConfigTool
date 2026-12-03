@@ -356,7 +356,7 @@ mod tests {
     }
 }
 
-fn quiet_command(executable: impl AsRef<std::ffi::OsStr>) -> Command {
+pub(crate) fn quiet_command(executable: impl AsRef<std::ffi::OsStr>) -> Command {
     let mut cmd = Command::new(executable);
     #[cfg(windows)]
     {

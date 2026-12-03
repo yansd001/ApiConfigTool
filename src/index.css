@@ -173,7 +173,7 @@
   height: 100%;
   object-fit: contain;
 }
-.dark .app-glyph img {
+.dark .app-glyph:not([data-app="dsh"]) img {
   filter: brightness(0) invert(0.87);
 }
 .app-badge {
@@ -305,6 +305,25 @@
   flex: 1;
   overflow: auto;
 }
+.harness-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 18px;
+  padding: 9px clamp(16px, 3vw, 32px);
+  border-bottom: 1px solid hsl(var(--border));
+}
+.harness-status, .harness-url, .harness-buttons {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.harness-status { font-size: 12px; color: var(--text-2); }
+.harness-status i { width: 7px; height: 7px; border-radius: 50%; background: var(--text-3); }
+.harness-status i[data-running=true] { background: #32966b; }
+.harness-buttons { flex-wrap: wrap; gap: 3px; }
+.harness-url { color: var(--text-1); font-size: 12px; text-decoration: underline; }
+.harness-error { flex-basis: 100%; white-space: pre-line; }
 .page-content {
   max-width: 1160px;
   margin: auto;

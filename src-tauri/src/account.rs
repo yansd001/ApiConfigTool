@@ -216,6 +216,7 @@ pub fn projection(paths: &Paths, app: AppId) -> Result<Vec<Edit>> {
         AppId::Codex => codex(paths),
         AppId::Claude => claude(paths),
         AppId::Desktop => desktop(paths),
+        AppId::Dsh => Err("DeepSeek Harness 仅支持 API 配置。".into()),
     }
 }
 
@@ -242,6 +243,7 @@ fn codex_uses_account(table: &dyn TableLike) -> bool {
 
 pub fn is_active(paths: &Paths, app: AppId) -> Result<bool> {
     match app {
+        AppId::Dsh => Ok(false),
         AppId::Codex => {
             let bytes = files::read(&paths.config(app))?;
             let doc = config::toml(files::text(&bytes)?)?;

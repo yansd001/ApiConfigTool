@@ -1,8 +1,8 @@
 # API Config Tool
 
-专注 **Codex、Claude Code、Claude Desktop** 的 API 配置、账号登录方式切换与余额查询。
+管理 **Codex、Claude Code、Claude Desktop 和 DeepSeek Harness** 的 API 配置与余额查询。
 
-使用 **Tauri 2 + React + TypeScript + Rust**。侧栏只有三个应用，主页面是提供商卡片；添加、编辑配置使用弹窗。
+使用 **Tauri 2 + React + TypeScript + Rust**。在侧栏选择应用后，可通过提供商卡片添加、编辑和启用配置。
 
 ![提供商列表](docs/images/providers-light.png)
 
@@ -12,10 +12,10 @@
 
 ## 功能
 
-- 三个应用各自管理多套自定义提供商：新增、编辑、复制、删除、搜索、启用。
+- 每个应用均可新增、编辑、复制、删除、搜索和启用自定义提供商。
 - 基础配置：名称、Base URL、API Key、模型、备注。应用不内置商业提供商。
 - **保存**只更新本地配置库；**启用**才写入应用配置；也可**保存并启用**。
-- 三个应用均可切换为官方账号登录，保留已有登录凭据和 API 配置列表；再次启用配置即可切回 API。
+- Codex、Claude Code 和 Claude Desktop 可切换为官方账号登录。DeepSeek Harness 页面仅提供 API 配置。
 - 从本机导入，获取模型列表，编辑 TOML / JSON 源码，浅色 / 深色主题。
 - 添加配置后默认查询 New API 账号余额 / Key 额度；支持自定义余额脚本、测试查询、刷新间隔与关闭查询。
 - 内置多会话终端，支持选择项目文件夹、跳转工作目录，以及进入 Codex / Claude Code 终端。
@@ -59,7 +59,18 @@
 
 使用独立的 Desktop profile ID，保留已有的其他 Desktop 配置项。
 
+### DeepSeek Harness
+
+进入侧栏的 **DeepSeek Harness** 即可查看安装来源，将鼠标停在状态上可查看实际路径。点击 **安装** 会通过 npm 将官方 `@deepseek-ai/dsh` 包独立安装到 `~/.api-config-tool/deepseek-harness/`。设置 `API_CONFIG_TOOL_HOME` 可以更改工具数据目录。现有 Node.js 版本较低时，工具会一起安装专用的 Node.js 24。已有可用的 `dsh` 命令时，工具可直接使用它。
+
+点击 **卸载** 会停止由本工具启动的服务，并移除当前显示的安装。独立安装会一并移除随附的 Node.js，识别出的 npm 全局安装通过 npm 从对应位置卸载。其他来源的外部命令请使用原安装工具卸载。API 配置和会话继续保存在 Harness 用户数据目录中。
+
+添加提供商时填写 Base URL、API Key、接口协议和模型 ID。启用后，新会话默认使用所选模型。工具将提供商写入 `$DSH_HOME/profiles/web/cordis.patch.yml`，并将密钥写入 `$DSH_HOME/.credentials.yaml`。`DSH_HOME` 默认是 `~/.dsh`。
+
+点击 **启动** 后，使用工具栏中的本机地址在默认浏览器中打开 Web 界面。**重启** 和 **停止** 管理由本工具启动的服务，退出本工具也会停止该服务。
+
 ### 余额查询
+
 
 配置卡片默认使用该配置的 API Key 查询 New API `GET /api/usage/token/`。优先显示账号余额，站点未返回 `user_quota` 时仅显示 Key 额度，并提示账号查询未开放；Key 不限额不代表账号余额无限。金额按站点公开的 `/api/status` 参数换算，无法取得参数时显示原始额度。
 

@@ -1,18 +1,20 @@
 mod account;
 mod balance;
 mod balance_script;
-mod config;
 mod clients;
+mod config;
 mod download;
+mod dsh;
+mod dsh_config;
 mod files;
 mod recharge;
 pub mod skills;
 mod store;
 pub mod terminal;
-mod updates;
-mod workspace;
 #[cfg(test)]
 mod tests;
+mod updates;
+mod workspace;
 use files::Result;
 use store::{AppId, Paths, Profile, Snapshot};
 use tauri::{Manager, State};
@@ -49,6 +51,9 @@ fn import_profile(paths: State<Paths>, app: AppId) -> Result<Snapshot> {
 #[tauri::command]
 fn preview_config(paths: State<Paths>, app: AppId, profile: Profile) -> Result<String> {
     let p = config::validate(app, profile)?;
+    if app == AppId::Dsh {
+        return dsh_config::preview(&p);
+    }
     let edits = config::projection(&paths, app, &p)?;
     String::from_utf8(edits[0].after.clone()).map_err(|_| "配置编码无效。".into())
 }
@@ -109,18 +114,24 @@ async fn fetch_topup_status(
 }
 
 #[tauri::command]
-async fn fetch_models(app: AppId, base_url: String, api_key: String) -> Result<Vec<String>> {
+async fn fetch_models(
+    app: AppId,
+    base_url: String,
+    api_key: String,
+    protocol: Option<dsh_config::Protocol>,
+) -> Result<Vec<String>> {
     let base_url = config::validate_url(&base_url)?;
     if api_key.trim().is_empty() || api_key.chars().any(char::is_control) {
         return Err("请填写有效的 API Key。".into());
     }
+    let gemini = app == AppId::Dsh && protocol == Some(dsh_config::Protocol::GoogleGenerativeAi);
     let base = if url::Url::parse(&base_url)
         .unwrap()
         .path()
         .trim_matches('/')
         .is_empty()
     {
-        format!("{base_url}/v1")
+        format!("{base_url}/{}", if gemini { "v1beta" } else { "v1" })
     } else {
         base_url
     };
@@ -129,8 +140,15 @@ async fn fetch_models(app: AppId, base_url: String, api_key: String) -> Result<V
         .timeout(std::time::Duration::from_secs(20))
         .build()
         .map_err(|_| "无法创建网络请求。")?;
-    let mut request = client.get(format!("{base}/models")).bearer_auth(&api_key);
-    if app != AppId::Codex {
+    let mut request = client.get(format!("{base}/models"));
+    if gemini {
+        request = request.header("x-goog-api-key", &api_key);
+    } else {
+        request = request.bearer_auth(&api_key);
+    }
+    if matches!(app, AppId::Claude | AppId::Desktop)
+        || (app == AppId::Dsh && protocol == Some(dsh_config::Protocol::AnthropicMessages))
+    {
         request = request
             .header("x-api-key", &api_key)
             .header("anthropic-version", "2023-06-01");
@@ -162,10 +180,14 @@ async fn fetch_models(app: AppId, base_url: String, api_key: String) -> Result<V
     let mut models: Vec<String> = rows
         .iter()
         .filter_map(|r| {
-            r.get("id")
-                .or_else(|| r.get("name"))?
-                .as_str()
-                .map(str::to_owned)
+            r.get("id").or_else(|| r.get("name"))?.as_str().map(|id| {
+                if gemini {
+                    id.strip_prefix("models/").unwrap_or(id)
+                } else {
+                    id
+                }
+                .to_owned()
+            })
         })
         .filter(|id| app != AppId::Desktop || config::desktop_model(id))
         .collect();
@@ -181,6 +203,7 @@ pub fn run() {
     tauri::Builder::default()
         .manage(balance::BalanceService::default())
         .manage(terminal::TerminalManager::default())
+        .manage(dsh::Harness::default())
         .plugin(
             tauri_plugin_opener::Builder::new()
                 .open_js_links_on_click(false)
@@ -200,6 +223,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             clients::running_clients,
             clients::launch_client,
+            dsh::harness_status,
+            dsh::harness_control,
             list_profiles,
             save_profile,
             activate_profile,
@@ -231,6 +256,11 @@ pub fn run() {
             skills::install_skill,
             skills::remove_skill
         ])
-        .run(tauri::generate_context!())
-        .expect("API Config Tool could not start");
+        .build(tauri::generate_context!())
+        .expect("API Config Tool could not start")
+        .run(|app, event| {
+            if let tauri::RunEvent::Exit = event {
+                app.state::<dsh::Harness>().shutdown();
+            }
+        });
 }

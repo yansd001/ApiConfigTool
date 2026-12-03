@@ -15,6 +15,8 @@ pub enum AppId {
     Claude,
     #[serde(rename = "claude-desktop")]
     Desktop,
+    #[serde(rename = "dsh")]
+    Dsh,
 }
 impl AppId {
     pub fn key(self) -> &'static str {
@@ -22,6 +24,7 @@ impl AppId {
             Self::Codex => "codex",
             Self::Claude => "claude",
             Self::Desktop => "claude-desktop",
+            Self::Dsh => "dsh",
         }
     }
 }
@@ -43,6 +46,8 @@ pub struct Profile {
     pub notes: String,
     #[serde(default, alias = "config_text")]
     pub config_text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protocol: Option<crate::dsh_config::Protocol>,
     #[serde(default)]
     pub balance: crate::balance::BalanceConfig,
 }
@@ -84,6 +89,7 @@ pub struct Paths {
     pub state: PathBuf,
     pub codex: PathBuf,
     pub claude: PathBuf,
+    pub dsh: PathBuf,
     pub desktop: PathBuf,
     pub desktop_threep: PathBuf,
 }
@@ -134,6 +140,7 @@ impl Paths {
             state: override_path("API_CONFIG_TOOL_HOME", user_dir.join(".api-config-tool")),
             codex: override_path("CODEX_HOME", user_dir.join(".codex")),
             claude: override_path("CLAUDE_CONFIG_DIR", user_dir.join(".claude")),
+            dsh: override_path("DSH_HOME", user_dir.join(".dsh")),
             desktop: desktop_dir("Claude"),
             desktop_threep: desktop_dir("Claude-3p"),
         })
@@ -142,6 +149,7 @@ impl Paths {
         match app {
             AppId::Codex => self.codex.join("config.toml"),
             AppId::Claude => self.claude.join("settings.json"),
+            AppId::Dsh => self.dsh.join("profiles/web/cordis.patch.yml"),
             AppId::Desktop => self
                 .desktop_threep
                 .join(format!("configLibrary/{}.json", config::DESKTOP_ID)),
@@ -160,7 +168,7 @@ impl Paths {
             let legacy = match app {
                 AppId::Codex => Some(self.codex.join("apiconfig_state.json")),
                 AppId::Claude => Some(self.claude.join("apiconfig_claude_state.json")),
-                AppId::Desktop => None,
+                AppId::Desktop | AppId::Dsh => None,
             };
             let value = legacy.as_deref().map(files::read).transpose()?.flatten();
             if value.is_some() {
@@ -246,6 +254,9 @@ impl Paths {
     }
     pub fn save(&self, app: AppId, profile: Profile, activate: bool) -> Result<Snapshot> {
         let _guard = files::lock(&self.state)?;
+        let _native = (activate && app == AppId::Dsh)
+            .then(|| crate::dsh_config::writer_locks(self))
+            .transpose()?;
         let mut store = self.load(app)?;
         let mut profile = if let Some(source) = profile.config_text.clone() {
             config::parse(app, &source, profile)?
@@ -277,6 +288,9 @@ impl Paths {
     }
     pub fn activate(&self, app: AppId, id: &str) -> Result<Snapshot> {
         let _guard = files::lock(&self.state)?;
+        let _native = (app == AppId::Dsh)
+            .then(|| crate::dsh_config::writer_locks(self))
+            .transpose()?;
         let mut store = self.load(app)?;
         let p = store
             .profiles
@@ -354,20 +368,25 @@ impl Paths {
             }
             source = doc.to_string();
         }
-        let mut p = config::parse(
-            app,
-            &source,
-            Profile {
-                name: "本机配置".into(),
-                ..Default::default()
-            },
-        )?;
+        let mut p = if app == AppId::Dsh {
+            crate::dsh_config::import(self, &source)?
+        } else {
+            config::parse(
+                app,
+                &source,
+                Profile {
+                    name: "本机配置".into(),
+                    ..Default::default()
+                },
+            )?
+        };
         let mut store = self.load(app)?;
-        if let Some(existing) = store
-            .profiles
-            .iter_mut()
-            .find(|x| x.base_url == p.base_url && x.api_key == p.api_key && x.model == p.model)
-        {
+        if let Some(existing) = store.profiles.iter_mut().find(|x| {
+            x.base_url == p.base_url
+                && x.api_key == p.api_key
+                && x.model == p.model
+                && x.protocol == p.protocol
+        }) {
             p.id = existing.id.clone();
             p.name = existing.name.clone();
             p.notes = existing.notes.clone();
@@ -392,6 +411,7 @@ impl Paths {
             state: root.join("store"),
             codex: root.join("codex"),
             claude: root.join("claude"),
+            dsh: root.join("dsh"),
             desktop: root.join("Claude"),
             desktop_threep: root.join("Claude-3p"),
         }

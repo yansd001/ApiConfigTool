@@ -81,7 +81,7 @@ export function ProviderEditor({
     setDraft((old) => ({ ...old, [key]: value }));
     setError("");
     setNotice("");
-    if (key === "baseUrl" || key === "apiKey") {
+    if (key === "baseUrl" || key === "apiKey" || key === "protocol") {
       request.current++;
       setFetching(false);
       setModels([]);
@@ -138,7 +138,7 @@ export function ProviderEditor({
     setError("");
     setNotice("");
     try {
-      const rows = await api.models(app, draft.baseUrl, draft.apiKey);
+      const rows = await api.models(app, draft.baseUrl, draft.apiKey, draft.protocol);
       if (generation === request.current) {
         setModels(rows);
         setNotice(`已获取 ${rows.length} 个模型，可在模型输入框中选择。`);
@@ -163,7 +163,7 @@ export function ProviderEditor({
     }
   }
   const fileName =
-    app === "codex"
+    app === "dsh" ? "Harness 提供商 · JSON" : app === "codex"
       ? "config.toml"
       : app === "claude"
         ? "settings.json"
@@ -275,7 +275,7 @@ export function ProviderEditor({
                       value={draft.baseUrl}
                       onChange={(e) => update("baseUrl", e.target.value)}
                       placeholder={
-                        app === "codex"
+                        app === "dsh" ? "https://api.deepseek.com/v1" : app === "codex"
                           ? "https://api.example.com/v1"
                           : "https://api.example.com"
                       }
@@ -285,6 +285,16 @@ export function ProviderEditor({
                       填写服务商提供的完整接口地址，自定义路径会原样保留。
                     </p>
                   </div>
+                  {app === "dsh" && <div>
+                    <label className="form-label" htmlFor="dsh-protocol">API 协议</label>
+                    <select id="dsh-protocol" className={`${fieldClass} h-control`} value={draft.protocol ?? "openai-completions"}
+                      onChange={(e) => update("protocol", e.target.value)}>
+                      <option value="openai-completions">OpenAI Chat Completions</option>
+                      <option value="openai-responses">OpenAI Responses</option>
+                      <option value="anthropic-messages">Anthropic Messages</option>
+                      <option value="google-generative-ai">Gemini API</option>
+                    </select>
+                  </div>}
                   <div>
                     <label className="form-label" htmlFor="api-key">
                       API Key <span className="required">*</span>
@@ -390,7 +400,7 @@ export function ProviderEditor({
                     </Button>
                   </div>
                   <p className="field-hint mb-3">
-                    源码包含明文密钥。手动修改后，启用时将写入这份完整配置。
+                    {app === "dsh" ? "此处编辑单个提供商。启用时，API Key 会单独写入 Harness 凭据库。" : "源码包含明文密钥。手动修改后，启用时将写入这份完整配置。"}
                   </p>
                   <textarea
                     aria-label="配置源码"

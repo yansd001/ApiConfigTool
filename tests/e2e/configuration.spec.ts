@@ -38,6 +38,7 @@ async function mockDesktop(
       ],
       claude: [],
       "claude-desktop": [],
+      dsh: [],
     };
     const active: Record<string, string | null> = {
       codex: "daily",
@@ -66,6 +67,9 @@ async function mockDesktop(
     (window as any).testCalls = calls;
     const runningClients = new Set(["vscode"]);
     let workspaceInstalled = false;
+    const managed = { source: "managed", path: "C:/tools/deepseek-harness" };
+    const harness = { installed: false, url: null as string | null, installation: null as typeof managed | null };
+    let launchCount = 0;
     let recentProjects = ["C:\\已有项目"];
     (window as any).runningClients = runningClients;
     (window as any).__TAURI_INTERNALS__ = {
@@ -78,6 +82,18 @@ async function mockDesktop(
       invoke: async (command: string, args: any) => {
         calls.push({ command, args });
         const app = args?.app;
+        if (command === "harness_status") return { ...harness };
+        if (command === "harness_control") {
+          if (args.action === "install") Object.assign(harness, { installed: true, installation: managed });
+          if (args.action === "uninstall") {
+            if (args.target?.path !== managed.path || args.target?.source !== managed.source) throw "卸载目标已变化";
+            Object.assign(harness, { installed: false, installation: null, url: null });
+          }
+          if (args.action === "stop") harness.url = null;
+          if (args.action === "start" || args.action === "restart")
+            harness.url = `http://127.0.0.1:${5300 + ++launchCount}/?token=test`;
+          return { ...harness };
+        }
         if (command === "check_for_updates") {
           if ((window as any).checkError) throw (window as any).checkError;
           return (window as any).updateBuild ?? null;
@@ -264,6 +280,44 @@ async function mockDesktop(
   await page.goto("/");
   await expect(page.getByRole("article", { name: "日常开发" })).toBeVisible();
 }
+
+test("DeepSeek Harness 的 API 配置和 Web 服务操作", async ({ page }) => {
+  await page.getByRole("button", { name: "DeepSeek Harness", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "DeepSeek Harness" })).toBeVisible();
+  await expect(page.getByLabel("账号登录方式")).toHaveCount(0);
+  const nav = page.getByRole("navigation", { name: "DeepSeek Harness 服务" });
+  const start = nav.getByRole("button", { name: "启动", exact: true });
+  await expect(start).toBeDisabled();
+  await nav.getByRole("button", { name: "安装 DeepSeek Harness" }).click();
+  await expect(nav.getByText("已安装 · 未启动")).toBeVisible();
+  await start.click();
+  await nav.getByRole("link").click();
+  const calls = await page.evaluate(() => (window as any).testCalls);
+  expect(calls).toContainEqual(expect.objectContaining({
+    command: "plugin:opener|open_url",
+    args: expect.objectContaining({ url: "http://127.0.0.1:5301/?token=test" }),
+  }));
+  await nav.getByRole("button", { name: "重启" }).click();
+  await expect(nav.getByRole("link")).toHaveAttribute("href", /5302/);
+  await nav.getByRole("button", { name: "停止" }).click();
+  await expect(nav.getByRole("link")).toHaveCount(0);
+  await expect(start).toBeEnabled();
+  await page.getByRole("button", { name: "添加提供商", exact: true }).click();
+  await page.getByLabel("Base URL").fill("https://api.example.com/v1");
+  await page.locator("#api-key").fill("fixture");
+  await page.locator("#model").fill("example");
+  await page.getByLabel("API 协议").selectOption("openai-responses");
+  await page.getByRole("button", { name: "保存并启用" }).click();
+  await expect(page.getByRole("article").getByText("当前使用")).toBeVisible();
+  await expect(nav.getByText("工具独立安装", { exact: false })).toBeVisible();
+  await start.click();
+  await expect(nav.getByRole("link")).toBeVisible();
+  await nav.getByRole("button", { name: "卸载", exact: true }).click();
+  await expect(nav.getByRole("link")).toHaveCount(0);
+  await expect(start).toBeDisabled();
+  await expect(nav.getByRole("button", { name: "安装 DeepSeek Harness" })).toBeEnabled();
+  await expect(page.getByRole("article").getByText("当前使用")).toBeVisible();
+});
 test.beforeEach(async ({ page }, testInfo) => {
   await mockDesktop(
     page,
@@ -334,7 +388,7 @@ test("three app configurations, tool navigation, card list and themes", async ({
 }) => {
   await expect(
     page.getByRole("navigation", { name: "应用配置" }).getByRole("button"),
-  ).toHaveCount(3);
+  ).toHaveCount(4);
   await expect(page.getByRole("button", { name: "终端" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Skills 管理" })).toBeVisible();
   await expect(page.locator('input[type="password"]')).toHaveCount(0);

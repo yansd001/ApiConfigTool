@@ -37,6 +37,7 @@ import {
 import { Sidebar } from "./components/shell/Sidebar";
 import { AppPageHeader } from "./components/shell/AppPageHeader";
 import { ClientActions } from "./components/shell/ClientActions";
+import { HarnessActions } from "./components/shell/HarnessActions";
 import { Button } from "./components/ui/button";
 import { Input } from "./components/ui/input";
 import {
@@ -231,7 +232,7 @@ export default function App() {
           app={app}
           actions={
             <>
-              <ClientActions app={app} disabled={busy} onError={setClientError} />
+              {app !== "dsh" && <ClientActions app={app} disabled={busy} onError={setClientError} />}
               <Button
                 variant="quiet"
                 disabled={busy || loading || !desktop}
@@ -249,6 +250,7 @@ export default function App() {
             </>
           }
         />
+        {app === "dsh" && <HarnessActions />}
         <div className="page-scroll">
           <div className="page-content">
             {!desktop && (
@@ -257,7 +259,7 @@ export default function App() {
                 界面预览 · 在桌面应用中可保存并切换本机配置
               </div>
             )}
-            <section
+            {app !== "dsh" && <section
               className={`account-card ${snapshot?.accountMode ? "is-account-active" : ""}`}
               aria-label="账号登录方式"
             >
@@ -305,7 +307,7 @@ export default function App() {
                   "切换到账号登录"
                 )}
               </Button>
-            </section>
+            </section>}
             <div className="list-toolbar">
               <div className="search-input">
                 <Search size={16} />
@@ -346,7 +348,7 @@ export default function App() {
                 />
               </Button>
             </div>
-            {clientError && (
+            {app !== "dsh" && clientError && (
               <div className="error-message page-error" role="alert">
                 {clientError}
                 <Button variant="quiet" size="compact" onClick={() => setClientError("")}>
@@ -422,7 +424,7 @@ export default function App() {
                         onClick={() =>
                           void operate(
                             () => api.activate(app, profile.id),
-                            `已启用「${profile.name}」，请重启 ${appNames[app]} 会话。`,
+                            app === "dsh" ? `已启用「${profile.name}」，新会话将使用此模型。` : `已启用「${profile.name}」，请重启 ${appNames[app]} 会话。`,
                           )
                         }
                       >
@@ -587,7 +589,7 @@ export default function App() {
             dirty.current = false;
             setToast(
               activated
-                ? `已保存并启用，请重启 ${appNames[app]} 会话。`
+                ? app === "dsh" ? "已保存并启用，新会话将使用此模型。" : `已保存并启用，请重启 ${appNames[app]} 会话。`
                 : "配置已保存，可在列表中启用。",
             );
           }}
@@ -618,7 +620,7 @@ export default function App() {
             <DialogHeader>
               <DialogTitle>API Config Tool</DialogTitle>
               <DialogDescription className="pt-3 leading-6">
-                专注 Codex、Claude Code 和 Claude Desktop 的 API 配置。
+                管理 Codex、Claude Code、Claude Desktop 和 DeepSeek Harness 的 API 配置。
                 <br />
                 <br />
                 <a

@@ -3,7 +3,7 @@ import metadata from "../../package.json";
 export const appVersion = metadata.version;
 export const appBuild = import.meta.env.VITE_APP_BUILD as string | undefined;
 
-export const apps = ["codex", "claude", "claude-desktop"] as const;
+export const apps = ["codex", "claude", "claude-desktop", "dsh"] as const;
 export type AppId = (typeof apps)[number];
 export type DesktopClient = "vscode" | "chatgpt" | "claude";
 export type Section = "providers" | "terminal" | "skills" | "workspace";
@@ -11,7 +11,24 @@ export const appNames: Record<AppId, string> = {
   codex: "Codex",
   claude: "Claude Code",
   "claude-desktop": "Claude Desktop",
+  dsh: "DeepSeek Harness",
 };
+export type HarnessAction =
+  "install" | "uninstall" | "start" | "restart" | "stop";
+export interface HarnessInstallation {
+  source: "managed" | "globalNpm" | "external";
+  path: string;
+}
+export interface HarnessStatus {
+  installed: boolean;
+  installation: HarnessInstallation | null;
+  url: string | null;
+}
+export type HarnessProtocol =
+  | "openai-completions"
+  | "openai-responses"
+  | "anthropic-messages"
+  | "google-generative-ai";
 export interface Profile {
   id: string;
   name: string;
@@ -20,6 +37,7 @@ export interface Profile {
   model: string;
   notes: string;
   configText: string | null;
+  protocol?: HarnessProtocol;
   balance?: BalanceConfig;
 }
 export interface BalanceConfig {
@@ -123,6 +141,9 @@ export const emptyProfile = (): Profile => ({
 });
 export const desktop = isTauri();
 export const api = {
+  harnessStatus: () => invoke<HarnessStatus>("harness_status"),
+  harnessControl: (action: HarnessAction, target?: HarnessInstallation) =>
+    invoke<HarnessStatus>("harness_control", { action, target }),
   checkForUpdates: () => invoke<number | null>("check_for_updates"),
   installUpdate: (build: number, onProgress: (text: string) => void) => {
     const progress = new Channel<string>();
@@ -164,8 +185,12 @@ export const api = {
     invoke<string>("preview_config", { app, profile }),
   parse: (app: AppId, profile: Profile, source: string) =>
     invoke<Profile>("parse_config", { app, profile, source }),
-  models: (app: AppId, baseUrl: string, apiKey: string) =>
-    invoke<string[]>("fetch_models", { app, baseUrl, apiKey }),
+  models: (
+    app: AppId,
+    baseUrl: string,
+    apiKey: string,
+    protocol?: HarnessProtocol,
+  ) => invoke<string[]>("fetch_models", { app, baseUrl, apiKey, protocol }),
   balance: (profile: Profile, force = false) =>
     invoke<BalanceState>("fetch_balance", { profile, force }),
   topupInfo: (profile: Profile) =>

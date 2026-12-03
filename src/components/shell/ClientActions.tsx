@@ -13,6 +13,7 @@ const clients: Record<AppId, DesktopClient[]> = {
   codex: ["vscode", "chatgpt"],
   claude: ["vscode"],
   "claude-desktop": ["claude"],
+  dsh: [],
 };
 const names = { vscode: "VSCode", chatgpt: "ChatGPT", claude: "Claude" };
 

@@ -18,6 +18,48 @@ fn fixture() -> (tempfile::TempDir, Paths) {
 }
 
 #[test]
+fn harness_switches_web_profiles_and_keeps_credentials_separate() {
+    let (_dir, paths) = fixture();
+    let app = AppId::Dsh;
+    let path = paths.config(app);
+    let keys = paths.dsh.join(".credentials.yaml");
+    write(&path, "# local plugin\n- id: other\n  config: !!js process.env.TEST\n");
+    write(&keys, "version: 1\nrefs: null\nrecords:\n  other: { data: preserved }\n");
+    let before = fs::read(&path).unwrap();
+    let first = paths.save(app, profile(), false).unwrap().profiles.remove(0);
+    assert_eq!(fs::read(&path).unwrap(), before);
+    let mut second = profile();
+    second.api_key = "second: # literal".into();
+    second.model = "other-model".into();
+    let snapshot = paths.save(app, second, true).unwrap();
+    assert_eq!(snapshot.active_id.as_ref(), Some(&snapshot.profiles[1].id));
+    assert!(!snapshot.account_mode);
+    assert!(paths.switch_to_account(app).is_err());
+    assert_eq!(paths.activate(app, &first.id).unwrap().active_id, Some(first.id));
+    let current = fs::read_to_string(path).unwrap();
+    assert!(current.contains("# local plugin"));
+    assert!(current.contains("!!js process.env.TEST"));
+    assert!(!current.contains("test-key"));
+    assert!(fs::read_to_string(keys).unwrap().contains("preserved"));
+    assert_eq!(paths.import(app).unwrap().profiles.len(), 2);
+}
+
+#[test]
+fn harness_accepts_the_empty_factory_patch_and_rejects_corrupt_yaml() {
+    let (_dir, paths) = fixture();
+    let app = AppId::Dsh;
+    write(&paths.config(app), "[]\n");
+    let activated = paths.save(app, profile(), true).unwrap();
+    assert!(activated.active_id.is_some());
+    let before = fs::read(paths.config(app)).unwrap();
+    let keys = paths.dsh.join(".credentials.yaml");
+    write(&keys, "refs: [broken\n");
+    assert!(paths.activate(app, &activated.profiles[0].id).is_err());
+    assert_eq!(fs::read(paths.config(app)).unwrap(), before);
+    assert_eq!(fs::read_to_string(keys).unwrap(), "refs: [broken\n");
+}
+
+#[test]
 fn codex_account_switch_preserves_fresh_login_and_can_return_to_api() {
     let (_dir, paths) = fixture();
     let auth_path = paths.codex.join("auth.json");
@@ -443,6 +485,7 @@ fn model_fetch_preserves_path_filters_desktop_ids_and_deduplicates() {
         AppId::Desktop,
         format!("{url}/gateway/v1"),
         "fake-model-key".into(),
+        None,
     ))
     .unwrap();
     assert_eq!(result, vec!["claude-sonnet-4-6"]);
@@ -458,7 +501,7 @@ fn model_fetch_does_not_follow_redirects_or_echo_sensitive_bodies() {
     let body = "private response body";
     let (url, server) = http_fixture(format!("HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:1/leak\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body));
     let error =
-        tauri::async_runtime::block_on(fetch_models(AppId::Codex, url, "fake-model-key".into()))
+        tauri::async_runtime::block_on(fetch_models(AppId::Codex, url, "fake-model-key".into(), None))
             .unwrap_err();
     assert_eq!(error, "模型接口返回 HTTP 302。");
     assert!(!error.contains(body));
