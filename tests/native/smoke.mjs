@@ -30,7 +30,11 @@ const balanceServer = createHttpServer((request, response) => {
     authorization: request.headers.authorization,
   });
   response.setHeader("Content-Type", "application/json");
-  if (request.url === "/gateway/api/usage/token/")
+  if (request.url === "/gateway/v1/models")
+    response.end(JSON.stringify({ data: [{
+      id: "relay-test-model", input_modalities: ["text", "image"], context_length: 123456, max_output_tokens: 8192,
+    }] }));
+  else if (request.url === "/gateway/api/usage/token/")
     response.end(
       JSON.stringify({
         data: {
@@ -224,6 +228,29 @@ try {
     ),
   );
   expect(meta.appliedId).toBe("50f0a33c-e463-4c45-9eb0-120a99381f21");
+  for (const [name, app] of [["OpenClaw", "openclaw"], ["DeepSeek Harness", "dsh"]]) {
+    await page.getByRole("button", { name, exact: true }).click();
+    await expect(page.locator(".config-footer")).toContainText(join(root, app));
+    await page.getByRole("button", { name: "添加提供商", exact: true }).click();
+    await page.getByLabel("Base URL").fill(balanceBase + "/gateway/v1");
+    await page.getByLabel("API Key", { exact: true }).fill("fixture");
+    await page.locator("#model").fill("relay-test-model");
+    await expect(page.getByLabel("模型能力")).toContainText("图片输入 · 支持");
+    await page.getByRole("button", { name: "保存并启用" }).click();
+    await expect(page.getByText("当前使用", { exact: true })).toBeVisible();
+    const saved = JSON.parse(await readFile(join(root, "store", app + ".json"), "utf8")).profiles[0];
+    expect(saved.modelInfo).toMatchObject({ vision: true, contextWindow: 123456, maxTokens: 8192 });
+    if (app === "openclaw") {
+      const native = JSON.parse(await readFile(join(root, app, "openclaw.json"), "utf8"));
+      expect(native.models.providers["api-config-" + saved.id].models[0]).toMatchObject({
+        input: ["text", "image"], contextWindow: 123456, maxTokens: 8192,
+      });
+    } else {
+      const patch = await readFile(join(root, app, "profiles/web/cordis.patch.yml"), "utf8");
+      expect(patch).toContain("image");
+      expect(patch).toContain("123456");
+    }
+  }
   for (const [name, app] of [
     ["Codex", "codex"],
     ["Claude Code", "claude"],

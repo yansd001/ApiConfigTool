@@ -27,7 +27,7 @@ pub fn validate_url(input: &str) -> Result<String> {
 }
 
 pub fn validate(app: AppId, mut p: Profile) -> Result<Profile> {
-    if app == AppId::Dsh {
+    if matches!(app, AppId::Dsh | AppId::OpenClaw) {
         p.protocol.get_or_insert_with(Default::default);
     }
     crate::balance::validate_config(&p.balance)?;
@@ -108,7 +108,7 @@ fn env(root: &mut Value) -> Result<&mut serde_json::Map<String, Value>> {
 
 pub fn parse(app: AppId, source: &str, mut p: Profile) -> Result<Profile> {
     match app {
-        AppId::Dsh => return crate::dsh_config::parse(source, p),
+        AppId::Dsh | AppId::OpenClaw => return crate::dsh_config::parse(app, source, p),
         AppId::Codex => {
             let doc = toml(source)?;
             let id = doc
@@ -245,6 +245,7 @@ pub fn projection(paths: &Paths, app: AppId, p: &Profile) -> Result<Vec<Edit>> {
     let mut main = Edit::load(paths.config(app))?;
     let source = p.config_text.as_deref();
     match app {
+        AppId::OpenClaw => crate::openclaw_config::projection(main, p),
         AppId::Dsh => crate::dsh_config::projection(paths, main, p),
         AppId::Codex => {
             // Parse the live document even when applying an explicit source; corrupt files must not disappear.
@@ -445,6 +446,9 @@ pub fn projection(paths: &Paths, app: AppId, p: &Profile) -> Result<Vec<Edit>> {
 }
 
 pub fn active(paths: &Paths, app: AppId, profile: &Profile) -> bool {
+    if app == AppId::OpenClaw {
+        return crate::openclaw_config::active(paths, profile);
+    }
     if app == AppId::Dsh {
         return crate::dsh_config::active(paths, profile);
     }

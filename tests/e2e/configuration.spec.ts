@@ -39,6 +39,7 @@ async function mockDesktop(
       claude: [],
       "claude-desktop": [],
       dsh: [],
+      openclaw: [],
     };
     const active: Record<string, string | null> = {
       codex: "daily",
@@ -67,8 +68,11 @@ async function mockDesktop(
     (window as any).testCalls = calls;
     const runningClients = new Set(["vscode"]);
     let workspaceInstalled = false;
-    const managed = { source: "managed", path: "C:/tools/deepseek-harness" };
-    const harness = { installed: false, url: null as string | null, installation: null as typeof managed | null };
+    const serviceFixture = (directory: string) => ({
+      managed: { source: "managed", path: `C:/tools/${directory}` },
+      state: { installed: false, version: null as string | null, url: null as string | null, installation: null as { source: string; path: string } | null },
+    });
+    const services = { dsh: serviceFixture("deepseek-harness"), openclaw: serviceFixture("openclaw-cli") };
     let launchCount = 0;
     let recentProjects = ["C:\\已有项目"];
     (window as any).runningClients = runningClients;
@@ -82,17 +86,27 @@ async function mockDesktop(
       invoke: async (command: string, args: any) => {
         calls.push({ command, args });
         const app = args?.app;
-        if (command === "harness_status") return { ...harness };
-        if (command === "harness_control") {
-          if (args.action === "install") Object.assign(harness, { installed: true, installation: managed });
+        if (command === "harness_check_version") {
+          if ((window as any).versionCheckError) throw "无法连接 npm";
+          return args.version === "1.3.0" ? { status: "latest" } : { status: "available", version: "1.3.0" };
+        }
+        if (command === "harness_status" || command === "harness_control") {
+          const { state: harness, managed } = services[app as keyof typeof services];
+          if (args.action === "install") Object.assign(harness, { installed: true, installation: managed, version: "1.2.0" });
+          if (args.action === "update") {
+            if (args.target?.path !== managed.path || args.target?.source !== managed.source) throw "更新目标已变化";
+            if ((window as any).serviceUpdateError) throw (window as any).serviceUpdateError;
+            harness.version = "1.3.0";
+          }
           if (args.action === "uninstall") {
             if (args.target?.path !== managed.path || args.target?.source !== managed.source) throw "卸载目标已变化";
-            Object.assign(harness, { installed: false, installation: null, url: null });
+            Object.assign(harness, { installed: false, installation: null, url: null, version: null });
           }
           if (args.action === "stop") harness.url = null;
+          if (args.action === "start" && (window as any).startError) throw (window as any).startError;
           if (args.action === "start" || args.action === "restart")
             harness.url = `http://127.0.0.1:${5300 + ++launchCount}/?token=test`;
-          return { ...harness };
+          return { ...harness, running: !!harness.url };
         }
         if (command === "check_for_updates") {
           if ((window as any).checkError) throw (window as any).checkError;
@@ -228,9 +242,10 @@ async function mockDesktop(
           if (active[app] === args.id) active[app] = null;
           return snapshot(app);
         }
+        if (command === "inspect_model") return args.profile.modelInfo ?? { id: args.profile.model, vision: null, contextWindow: null, maxTokens: null, reasoning: null };
         if (command === "fetch_models") {
           if (args.apiKey === "invalid-key") throw "模型接口返回 HTTP 401。";
-          return ["gpt-example", "gpt-example-mini"];
+          return ["gpt-example", "gpt-example-mini"].map(id => ({ id, vision: true, contextWindow: 123456, maxTokens: 8192, reasoning: false }));
         }
         if (command === "preview_config")
           return JSON.stringify(
@@ -281,43 +296,95 @@ async function mockDesktop(
   await expect(page.getByRole("article", { name: "日常开发" })).toBeVisible();
 }
 
-test("DeepSeek Harness 的 API 配置和 Web 服务操作", async ({ page }) => {
-  await page.getByRole("button", { name: "DeepSeek Harness", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "DeepSeek Harness" })).toBeVisible();
-  await expect(page.getByLabel("账号登录方式")).toHaveCount(0);
-  const nav = page.getByRole("navigation", { name: "DeepSeek Harness 服务" });
-  const start = nav.getByRole("button", { name: "启动", exact: true });
-  await expect(start).toBeDisabled();
-  await nav.getByRole("button", { name: "安装 DeepSeek Harness" }).click();
-  await expect(nav.getByText("已安装 · 未启动")).toBeVisible();
-  await start.click();
-  await nav.getByRole("link").click();
-  const calls = await page.evaluate(() => (window as any).testCalls);
-  expect(calls).toContainEqual(expect.objectContaining({
-    command: "plugin:opener|open_url",
-    args: expect.objectContaining({ url: "http://127.0.0.1:5301/?token=test" }),
-  }));
-  await nav.getByRole("button", { name: "重启" }).click();
-  await expect(nav.getByRole("link")).toHaveAttribute("href", /5302/);
-  await nav.getByRole("button", { name: "停止" }).click();
-  await expect(nav.getByRole("link")).toHaveCount(0);
-  await expect(start).toBeEnabled();
-  await page.getByRole("button", { name: "添加提供商", exact: true }).click();
-  await page.getByLabel("Base URL").fill("https://api.example.com/v1");
-  await page.locator("#api-key").fill("fixture");
-  await page.locator("#model").fill("example");
-  await page.getByLabel("API 协议").selectOption("openai-responses");
-  await page.getByRole("button", { name: "保存并启用" }).click();
-  await expect(page.getByRole("article").getByText("当前使用")).toBeVisible();
-  await expect(nav.getByText("工具独立安装", { exact: false })).toBeVisible();
-  await start.click();
-  await expect(nav.getByRole("link")).toBeVisible();
-  await nav.getByRole("button", { name: "卸载", exact: true }).click();
-  await expect(nav.getByRole("link")).toHaveCount(0);
-  await expect(start).toBeDisabled();
-  await expect(nav.getByRole("button", { name: "安装 DeepSeek Harness" })).toBeEnabled();
-  await expect(page.getByRole("article").getByText("当前使用")).toBeVisible();
-});
+for (const service of ["DeepSeek Harness", "OpenClaw"]) {
+  test(`${service} 的 API 配置和 Web 服务操作`, async ({ page }) => {
+    await page.getByRole("button", { name: service, exact: true }).click();
+    await expect(page.getByRole("heading", { name: service })).toBeVisible();
+    await expect(page.getByLabel("账号登录方式")).toHaveCount(0);
+    const nav = page.getByRole("navigation", { name: `${service} 服务` });
+    const start = nav.getByRole("button", { name: "启动", exact: true });
+    const update = nav.getByRole("button", { name: "更新", exact: true });
+    await expect(start).toBeDisabled();
+    await expect(update).toHaveCount(0);
+    await page.evaluate(() => { (window as any).versionCheckError = true; });
+    await nav.getByRole("button", { name: `安装 ${service}` }).click();
+    await expect(nav.getByText("已安装 · 未启动")).toBeVisible();
+    await expect(nav.getByText("（检查更新失败）")).toBeVisible();
+    await expect(update).toHaveCount(0);
+    await expect(start).toBeEnabled();
+    await page.evaluate(() => { delete (window as any).versionCheckError; });
+    await page.getByRole("button", { name: "Codex", exact: true }).click();
+    await page.getByRole("button", { name: service, exact: true }).click();
+    await expect(update).toHaveAttribute("title", "更新至 v1.3.0");
+    await expect(nav.getByText("v1.2.0", { exact: true })).toBeVisible();
+    await page.evaluate(() => { (window as any).startError = "启动时退出（exit code: 78）：Invalid config\n配置文件：test.json\n[stderr]\nInvalid config: unexpected field"; });
+    await start.click();
+    await expect(nav.getByRole("alert")).toContainText("exit code: 78");
+    const log = nav.locator("pre");
+    await expect(log).toBeHidden();
+    await nav.getByText("查看错误详情", { exact: true }).click();
+    await expect(log).toContainText("Invalid config: unexpected field");
+    await page.evaluate(() => { delete (window as any).startError; });
+    await start.click();
+    await expect(nav.getByRole("alert")).toHaveCount(0);
+    const dashboard = service === "OpenClaw" ? nav.getByRole("button", { name: "打开控制台" }) : nav.getByRole("link");
+    await dashboard.click();
+    const calls = await page.evaluate(() => (window as any).testCalls);
+    expect(calls).toContainEqual(expect.objectContaining({
+      command: "plugin:opener|open_url",
+      args: expect.objectContaining({ url: "http://127.0.0.1:5301/?token=test" }),
+    }));
+    await page.evaluate(() => { (window as any).serviceUpdateError = "无法连接 npm"; });
+    await update.click();
+    await expect(nav.getByRole("alert")).toContainText("无法连接 npm");
+    await expect(nav.getByText("v1.2.0", { exact: true })).toBeVisible();
+    await page.evaluate(() => { delete (window as any).serviceUpdateError; });
+    await update.click();
+    await expect(nav.getByText("v1.3.0（最新版）", { exact: true })).toBeVisible();
+    await expect(nav.getByText("运行中", { exact: true })).toBeVisible();
+    await expect(update).toHaveCount(0);
+    await page.getByRole("button", { name: "Codex", exact: true }).click();
+    await page.getByRole("button", { name: service, exact: true }).click();
+    await expect(nav.getByText("v1.3.0（最新版）", { exact: true })).toBeVisible();
+    await expect(update).toHaveCount(0);
+    await nav.getByRole("button", { name: "重启" }).click();
+    if (service === "DeepSeek Harness") await expect(dashboard).toHaveAttribute("href", /5302/);
+    else await expect(dashboard).toBeEnabled();
+    await nav.getByRole("button", { name: "停止" }).click();
+    await expect(dashboard).toHaveCount(0);
+    await expect(start).toBeEnabled();
+    await page.getByRole("button", { name: "添加提供商", exact: true }).click();
+    await page.getByLabel("Base URL").fill("https://api.example.com/v1");
+    await page.locator("#api-key").fill("fixture");
+    await page.locator("#model").fill("gpt-example");
+    await page.getByLabel("API 协议").selectOption("openai-responses");
+    await expect(page.getByLabel("模型能力")).toContainText("123,456");
+    await page.getByRole("button", { name: "保存并启用" }).click();
+    await expect(page.getByRole("article").getByText("当前使用")).toBeVisible();
+    await expect(nav.getByText("工具独立安装", { exact: false })).toBeVisible();
+    await start.click();
+    await expect(dashboard).toBeVisible();
+    const controls = nav.getByRole("group", { name: "运行控制" });
+    const management = nav.getByRole("group", { name: "安装管理" });
+    const left = await controls.boundingBox();
+    const right = await management.boundingBox();
+    expect(left!.x + left!.width).toBeLessThan(right!.x);
+    const uninstall = management.getByRole("button", { name: "卸载", exact: true });
+    await uninstall.click();
+    const confirm = page.getByRole("dialog", { name: `卸载 ${service}？` });
+    await expect(confirm).toContainText(service === "OpenClaw" ? "C:/tools/openclaw-cli" : "C:/tools/deepseek-harness");
+    await confirm.getByRole("button", { name: "取消" }).click();
+    await expect(confirm).toHaveCount(0);
+    await expect(dashboard).toBeVisible();
+    expect(await page.evaluate(() => (window as any).testCalls.some((c: any) => c.command === "harness_control" && c.args.action === "uninstall"))).toBe(false);
+    await uninstall.click();
+    await confirm.getByRole("button", { name: "确认卸载" }).click();
+    await expect(dashboard).toHaveCount(0);
+    await expect(start).toBeDisabled();
+    await expect(nav.getByRole("button", { name: `安装 ${service}` })).toBeEnabled();
+    await expect(page.getByRole("article").getByText("当前使用")).toBeVisible();
+  });
+}
 test.beforeEach(async ({ page }, testInfo) => {
   await mockDesktop(
     page,
@@ -383,12 +450,12 @@ test("failed account switch keeps the previous active provider", async ({
   ).toBeDisabled();
 });
 
-test("three app configurations, tool navigation, card list and themes", async ({
+test("app configurations, tool navigation, card list and themes", async ({
   page,
 }) => {
   await expect(
     page.getByRole("navigation", { name: "应用配置" }).getByRole("button"),
-  ).toHaveCount(4);
+  ).toHaveCount(5);
   await expect(page.getByRole("button", { name: "终端" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Skills 管理" })).toBeVisible();
   await expect(page.locator('input[type="password"]')).toHaveCount(0);
@@ -789,7 +856,7 @@ test("available top-up creates an order and displays its payment QR code", async
   await page.getByRole("button", { name: "充值 日常开发" }).click();
   await page.getByLabel("充值金额").fill("10");
   await page.getByRole("button", { name: "确定充值" }).click();
-  await expect(page.getByText("订单已创建 · 应付金额 73.00")).toBeVisible();
+  await expect(page.getByText("订单待支付 · 应付金额 73.00")).toBeVisible();
   await expect(page.locator(".checkout-result svg")).toBeVisible();
   const topup = await page.evaluate(() =>
     (window as any).testCalls.findLast(

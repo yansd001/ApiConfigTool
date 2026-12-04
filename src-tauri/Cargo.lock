@@ -54,16 +54,19 @@ dependencies = [
  "dirs 6.0.0",
  "fs2",
  "httpdate",
+ "json-five",
  "jsonc-parser",
  "libc",
  "objc2",
  "objc2-app-kit",
  "objc2-foundation",
  "portable-pty",
+ "regex",
  "reqwest 0.12.28",
  "rquickjs",
  "rusqlite",
  "self-replace",
+ "semver",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -2103,6 +2106,16 @@ dependencies = [
  "cfg-if",
  "futures-util",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "json-five"
+version = "0.3.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "865f2d01a4549c1fd8c60640c03ae5249eb374cd8cde8b905628d4b1af95c87c"
+dependencies = [
+ "serde",
+ "unicode-general-category",
 ]
 
 [[package]]
@@ -4823,6 +4836,12 @@ dependencies = [
  "tempfile",
  "windows-sys 0.61.2",
 ]
+
+[[package]]
+name = "unicode-general-category"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0b993bddc193ae5bd0d623b49ec06ac3e9312875fdae725a975c51db1cc1677f"
 
 [[package]]
 name = "unicode-ident"

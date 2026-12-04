@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Code2,
   Eye,
@@ -12,6 +12,8 @@ import {
   api,
   appNames,
   desktop,
+  isServiceApp,
+  type ModelInfo,
   errorText,
   type AppId,
   type Profile,
@@ -29,6 +31,20 @@ import {
 import { AppGlyph } from "./shell/AppGlyph";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { BalanceSettings } from "./BalanceSettings";
+
+function modelInfoFor(profile: Profile, rows: ModelInfo[]) {
+  const id = profile.model.trim();
+  const previous = profile.modelInfo?.id === id ? profile.modelInfo : undefined;
+  const found = rows.find((m) => m.id === id);
+  if (!found || !previous) return found ?? previous;
+  return {
+    id,
+    vision: found.vision ?? previous.vision,
+    contextWindow: found.contextWindow ?? previous.contextWindow,
+    maxTokens: found.maxTokens ?? previous.maxTokens,
+    reasoning: found.reasoning ?? previous.reasoning,
+  };
+}
 
 export function ProviderEditor({
   app,
@@ -55,11 +71,84 @@ export function ProviderEditor({
   const [showKey, setShowKey] = useState(false);
   const [busy, setBusy] = useState(false);
   const [fetching, setFetching] = useState(false);
-  const [models, setModels] = useState<string[]>([]);
+  const service = isServiceApp(app);
+  const [models, setModels] = useState<ModelInfo[]>([]);
+  const [info, setInfo] = useState<ModelInfo | null>(null);
+  const [lookup, setLookup] = useState(false);
+  const request = useRef(0);
+  const { baseUrl, apiKey, protocol } = draft;
+  const loadModels = useMemo(() => {
+    let pending: Promise<ModelInfo[]> | undefined;
+    return (refresh = false) => {
+      if (!pending || refresh)
+        pending = api.models(app, baseUrl, apiKey, protocol);
+      return pending;
+    };
+  }, [app, baseUrl, apiKey, protocol]);
+
+  useEffect(() => {
+    setModels([]);
+    setFetching(false);
+    request.current++;
+  }, [loadModels]);
+
+  useEffect(() => {
+    if (
+      !lookup ||
+      !service ||
+      !desktop ||
+      !baseUrl ||
+      !apiKey ||
+      !draft.model.trim()
+    )
+      return;
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void loadModels()
+        .then((rows) => {
+          if (!cancelled) setModels(rows);
+        })
+        .catch(() => {});
+    }, 450);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [lookup, service, baseUrl, apiKey, draft.model, loadModels]);
+
+  const candidate = useMemo(() => modelInfoFor(draft, models), [draft, models]);
+  useEffect(() => {
+    if (!service || !desktop || !draft.model.trim()) return;
+    let cancelled = false;
+    void api
+      .inspectModel({ ...draft, modelInfo: candidate })
+      .then((result) => {
+        if (!cancelled) setInfo(result);
+      })
+      .catch(() => {
+        if (!cancelled) setInfo(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [service, draft, candidate]);
+
+  async function prepared(profile: Profile) {
+    if (!service || !profile.model.trim()) return profile;
+    const sameEndpoint =
+      profile.baseUrl === baseUrl &&
+      profile.apiKey === apiKey &&
+      profile.protocol === protocol;
+    const rows = await (
+      sameEndpoint
+        ? loadModels()
+        : api.models(app, profile.baseUrl, profile.apiKey, profile.protocol)
+    ).catch(() => []);
+    return { ...profile, modelInfo: modelInfoFor(profile, rows) };
+  }
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [discard, setDiscard] = useState(false);
-  const request = useRef(0);
   const dirty =
     JSON.stringify(initial) !== JSON.stringify(draft) ||
     (sourceMode && source !== baseline.current);
@@ -78,9 +167,19 @@ export function ProviderEditor({
     return () => onBusy(false);
   }, [busy, onBusy]);
   const update = (key: keyof Profile, value: string) => {
-    setDraft((old) => ({ ...old, [key]: value }));
+    setDraft((old) => ({
+      ...old,
+      ...(key === "model" ||
+      key === "baseUrl" ||
+      key === "apiKey" ||
+      key === "protocol"
+        ? { modelInfo: undefined }
+        : {}),
+      [key]: value,
+    }));
     setError("");
     setNotice("");
+    if (key === "baseUrl" || key === "apiKey") setLookup(false);
     if (key === "baseUrl" || key === "apiKey" || key === "protocol") {
       request.current++;
       setFetching(false);
@@ -100,7 +199,7 @@ export function ProviderEditor({
     setBusy(true);
     try {
       if (next === "source") {
-        const preview = await api.preview(app, draft);
+        const preview = await api.preview(app, await prepared(draft));
         setSource(preview);
         baseline.current = preview;
       } else if (sourceMode && source !== baseline.current) {
@@ -119,9 +218,12 @@ export function ProviderEditor({
     setBusy(true);
     try {
       let profile = draft;
-      if (sourceMode && source !== baseline.current) {
+      const editedSource = sourceMode && source !== baseline.current;
+      if (editedSource) {
         profile = await api.parse(app, draft, source);
-      } else if (profile.configText !== null) {
+      }
+      profile = await prepared(profile);
+      if (profile.configText !== null && (!editedSource || service)) {
         profile = { ...profile, configText: await api.preview(app, profile) };
       }
       const snapshot = await api.save(app, profile, activate);
@@ -138,7 +240,7 @@ export function ProviderEditor({
     setError("");
     setNotice("");
     try {
-      const rows = await api.models(app, draft.baseUrl, draft.apiKey, draft.protocol);
+      const rows = await loadModels(true);
       if (generation === request.current) {
         setModels(rows);
         setNotice(`已获取 ${rows.length} 个模型，可在模型输入框中选择。`);
@@ -162,8 +264,9 @@ export function ProviderEditor({
       setBusy(false);
     }
   }
-  const fileName =
-    app === "dsh" ? "Harness 提供商 · JSON" : app === "codex"
+  const fileName = service
+    ? `${appNames[app]} 提供商 · JSON`
+    : app === "codex"
       ? "config.toml"
       : app === "claude"
         ? "settings.json"
@@ -272,12 +375,15 @@ export function ProviderEditor({
                     </label>
                     <Input
                       id="base-url"
+                      onBlur={() => setLookup(true)}
                       value={draft.baseUrl}
                       onChange={(e) => update("baseUrl", e.target.value)}
                       placeholder={
-                        app === "dsh" ? "https://api.deepseek.com/v1" : app === "codex"
-                          ? "https://api.example.com/v1"
-                          : "https://api.example.com"
+                        app === "dsh"
+                          ? "https://api.deepseek.com/v1"
+                          : app === "codex"
+                            ? "https://api.example.com/v1"
+                            : "https://api.example.com"
                       }
                       required
                     />
@@ -285,16 +391,30 @@ export function ProviderEditor({
                       填写服务商提供的完整接口地址，自定义路径会原样保留。
                     </p>
                   </div>
-                  {app === "dsh" && <div>
-                    <label className="form-label" htmlFor="dsh-protocol">API 协议</label>
-                    <select id="dsh-protocol" className={`${fieldClass} h-control`} value={draft.protocol ?? "openai-completions"}
-                      onChange={(e) => update("protocol", e.target.value)}>
-                      <option value="openai-completions">OpenAI Chat Completions</option>
-                      <option value="openai-responses">OpenAI Responses</option>
-                      <option value="anthropic-messages">Anthropic Messages</option>
-                      <option value="google-generative-ai">Gemini API</option>
-                    </select>
-                  </div>}
+                  {service && (
+                    <div>
+                      <label className="form-label" htmlFor="dsh-protocol">
+                        API 协议
+                      </label>
+                      <select
+                        id="dsh-protocol"
+                        className={`${fieldClass} h-control`}
+                        value={draft.protocol ?? "openai-completions"}
+                        onChange={(e) => update("protocol", e.target.value)}
+                      >
+                        <option value="openai-completions">
+                          OpenAI Chat Completions
+                        </option>
+                        <option value="openai-responses">
+                          OpenAI Responses
+                        </option>
+                        <option value="anthropic-messages">
+                          Anthropic Messages
+                        </option>
+                        <option value="google-generative-ai">Gemini API</option>
+                      </select>
+                    </div>
+                  )}
                   <div>
                     <label className="form-label" htmlFor="api-key">
                       API Key <span className="required">*</span>
@@ -302,6 +422,7 @@ export function ProviderEditor({
                     <div className="key-input">
                       <Input
                         id="api-key"
+                        onBlur={() => setLookup(true)}
                         aria-label="API Key"
                         type={showKey ? "text" : "password"}
                         value={draft.apiKey}
@@ -350,6 +471,7 @@ export function ProviderEditor({
                     <div className="relative">
                       <Input
                         id="model"
+                        onFocus={() => setLookup(true)}
                         list="available-models"
                         value={draft.model}
                         onChange={(e) => update("model", e.target.value)}
@@ -362,7 +484,7 @@ export function ProviderEditor({
                       />
                       <datalist id="available-models">
                         {models.map((model) => (
-                          <option key={model} value={model} />
+                          <option key={model.id} value={model.id} />
                         ))}
                       </datalist>
                     </div>
@@ -372,6 +494,39 @@ export function ProviderEditor({
                         : "模型名称需与服务商提供的模型 ID 一致。"}
                     </p>
                   </div>
+                  {service && draft.model.trim() && (
+                    <div
+                      className="field-hint"
+                      aria-live="polite"
+                      aria-label="模型能力"
+                    >
+                      {info?.id === draft.model.trim() ? (
+                        <>
+                          <div>
+                            图片输入 ·{" "}
+                            {info.vision == null
+                              ? "未知"
+                              : info.vision
+                                ? "支持"
+                                : "不支持"}
+                          </div>
+                          <div>
+                            上下文窗口 ·{" "}
+                            {info.contextWindow?.toLocaleString() ?? "未知"}
+                            　最大输出 ·{" "}
+                            {info.maxTokens?.toLocaleString() ?? "未知"} tokens
+                          </div>
+                          {(info.vision == null ||
+                            !info.contextWindow ||
+                            !info.maxTokens) && (
+                            <div>未识别的能力可在配置源码中补充。</div>
+                          )}
+                        </>
+                      ) : (
+                        "正在识别模型能力…"
+                      )}
+                    </div>
+                  )}
                   <div>
                     <label className="form-label" htmlFor="notes">
                       备注 <span>可选</span>
@@ -400,7 +555,11 @@ export function ProviderEditor({
                     </Button>
                   </div>
                   <p className="field-hint mb-3">
-                    {app === "dsh" ? "此处编辑单个提供商。启用时，API Key 会单独写入 Harness 凭据库。" : "源码包含明文密钥。手动修改后，启用时将写入这份完整配置。"}
+                    {app === "dsh"
+                      ? "此处编辑单个提供商。启用时，API Key 会单独写入 Harness 凭据库。"
+                      : app === "openclaw"
+                        ? "此处编辑单个提供商，API Key 将写入 OpenClaw 配置。"
+                        : "源码包含明文密钥。手动修改后，启用时将写入这份完整配置。"}
                   </p>
                   <textarea
                     aria-label="配置源码"

@@ -173,7 +173,7 @@
   height: 100%;
   object-fit: contain;
 }
-.dark .app-glyph:not([data-app="dsh"]) img {
+.dark .app-glyph:not([data-app="dsh"]):not([data-app="openclaw"]) img {
   filter: brightness(0) invert(0.87);
 }
 .app-badge {
@@ -322,8 +322,11 @@
 .harness-status i { width: 7px; height: 7px; border-radius: 50%; background: var(--text-3); }
 .harness-status i[data-running=true] { background: #32966b; }
 .harness-buttons { flex-wrap: wrap; gap: 3px; }
+.harness-installation { margin-inline-start: auto; justify-content: flex-end; }
 .harness-url { color: var(--text-1); font-size: 12px; text-decoration: underline; }
-.harness-error { flex-basis: 100%; white-space: pre-line; }
+.harness-error { flex-basis: 100%; min-width: 0; }
+.harness-error summary { cursor: pointer; width: fit-content; margin-top: 4px; }
+.harness-error pre { max-height: min(28vh, 240px); margin: 6px 0 0; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
 .page-content {
   max-width: 1160px;
   margin: auto;

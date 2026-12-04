@@ -24,6 +24,7 @@ import {
 import {
   api,
   apps,
+  isServiceApp,
   appNames,
   desktop,
   emptyProfile,
@@ -232,7 +233,7 @@ export default function App() {
           app={app}
           actions={
             <>
-              {app !== "dsh" && <ClientActions app={app} disabled={busy} onError={setClientError} />}
+              {!isServiceApp(app) && <ClientActions app={app} disabled={busy} onError={setClientError} />}
               <Button
                 variant="quiet"
                 disabled={busy || loading || !desktop}
@@ -250,7 +251,7 @@ export default function App() {
             </>
           }
         />
-        {app === "dsh" && <HarnessActions />}
+        {isServiceApp(app) && <HarnessActions key={app} app={app} />}
         <div className="page-scroll">
           <div className="page-content">
             {!desktop && (
@@ -259,7 +260,7 @@ export default function App() {
                 界面预览 · 在桌面应用中可保存并切换本机配置
               </div>
             )}
-            {app !== "dsh" && <section
+            {!isServiceApp(app) && <section
               className={`account-card ${snapshot?.accountMode ? "is-account-active" : ""}`}
               aria-label="账号登录方式"
             >
@@ -348,7 +349,7 @@ export default function App() {
                 />
               </Button>
             </div>
-            {app !== "dsh" && clientError && (
+            {!isServiceApp(app) && clientError && (
               <div className="error-message page-error" role="alert">
                 {clientError}
                 <Button variant="quiet" size="compact" onClick={() => setClientError("")}>
@@ -424,7 +425,7 @@ export default function App() {
                         onClick={() =>
                           void operate(
                             () => api.activate(app, profile.id),
-                            app === "dsh" ? `已启用「${profile.name}」，新会话将使用此模型。` : `已启用「${profile.name}」，请重启 ${appNames[app]} 会话。`,
+                            isServiceApp(app) ? `已启用「${profile.name}」，新会话将使用此模型。` : `已启用「${profile.name}」，请重启 ${appNames[app]} 会话。`,
                           )
                         }
                       >
@@ -589,7 +590,7 @@ export default function App() {
             dirty.current = false;
             setToast(
               activated
-                ? app === "dsh" ? "已保存并启用，新会话将使用此模型。" : `已保存并启用，请重启 ${appNames[app]} 会话。`
+                ? isServiceApp(app) ? "已保存并启用，新会话将使用此模型。" : `已保存并启用，请重启 ${appNames[app]} 会话。`
                 : "配置已保存，可在列表中启用。",
             );
           }}
@@ -620,7 +621,7 @@ export default function App() {
             <DialogHeader>
               <DialogTitle>API Config Tool</DialogTitle>
               <DialogDescription className="pt-3 leading-6">
-                管理 Codex、Claude Code、Claude Desktop 和 DeepSeek Harness 的 API 配置。
+                管理 Codex、Claude Code、Claude Desktop、DeepSeek Harness 和 OpenClaw 的 API 配置。
                 <br />
                 <br />
                 <a

@@ -2,7 +2,6 @@ use crate::{files::Result, store::Paths, workspace::quiet_command};
 use serde::{Deserialize, Serialize};
 use std::{
     env, fs,
-    io::{BufRead, BufReader},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{mpsc, Arc, Mutex},
@@ -11,28 +10,72 @@ use std::{
 };
 use tauri::State;
 mod installation;
-use installation::{Installation, Source};
+mod output;
+pub(crate) mod config_check;
+pub(crate) mod update;
+use installation::{ExternalVersion, Installation, Source};
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Service {
+    #[default]
+    Dsh,
+    OpenClaw,
+}
+
+impl Service {
+    fn bin(self) -> &'static str {
+        match self {
+            Self::Dsh => "dsh",
+            Self::OpenClaw => "openclaw",
+        }
+    }
+    fn dir(self) -> &'static str {
+        match self {
+            Self::Dsh => "deepseek-harness",
+            Self::OpenClaw => "openclaw-cli",
+        }
+    }
+    fn package(self) -> &'static str {
+        match self {
+            Self::Dsh => "@deepseek-ai/dsh",
+            Self::OpenClaw => "openclaw",
+        }
+    }
+    fn entry(self) -> &'static str {
+        match self {
+            Self::Dsh => "node_modules/@deepseek-ai/dsh/lib/bin.js",
+            Self::OpenClaw => "node_modules/openclaw/openclaw.mjs",
+        }
+    }
+}
 
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Action {
     Install,
+    Update,
     Uninstall,
     Start,
     Restart,
     Stop,
+    Dashboard,
 }
 
 #[derive(Serialize)]
 pub struct Status {
+    running: bool,
     installed: bool,
+    version: Option<String>,
     installation: Option<Installation>,
     url: Option<String>,
+    #[serde(rename = "lastFailure")]
+    last_failure: Option<String>,
 }
 
 struct Server {
     child: Child,
     url: String,
+    output: output::Output,
 }
 impl Drop for Server {
     fn drop(&mut self) {
@@ -41,7 +84,17 @@ impl Drop for Server {
 }
 
 #[derive(Clone, Default)]
-pub struct Harness(Arc<Mutex<Option<Server>>>);
+pub struct Harness {
+    dsh: Arc<Mutex<ServiceState>>,
+    openclaw: Arc<Mutex<ServiceState>>,
+}
+
+#[derive(Default)]
+struct ServiceState {
+    server: Option<Server>,
+    external_version: Option<ExternalVersion>,
+    last_failure: Option<String>,
+}
 
 fn search(name: &str) -> Option<PathBuf> {
     let mut dirs: Vec<_> = env::split_paths(&env::var_os("PATH").unwrap_or_default()).collect();
@@ -82,12 +135,15 @@ fn set_node_path(cmd: &mut Command, node: &Path) -> Result<()> {
     Ok(())
 }
 
-fn launcher(paths: &Paths) -> Result<Command> {
-    let installation = Installation::detect(paths).ok_or("请先安装 DeepSeek Harness。")?;
+fn launcher(paths: &Paths, service: Service) -> Result<Command> {
+    let installation = Installation::detect(paths, service)
+        .ok_or_else(|| format!("请先安装 {}。", service.bin()))?;
+    command_for(&installation, service)
+}
+
+fn command_for(installation: &Installation, service: Service) -> Result<Command> {
     if installation.source == Source::Managed {
-        let private = installation
-            .path
-            .join("runtime/node_modules/node/bin")
+        let private = installation.path.join("runtime/node_modules/node/bin")
             .join(node_name());
         let node = if private.is_file() {
             private
@@ -96,13 +152,13 @@ fn launcher(paths: &Paths) -> Result<Command> {
         };
         let mut cmd = quiet_command(&node);
         set_node_path(&mut cmd, &node)?;
-        cmd.arg(installation.path.join(installation::MANAGED_ENTRY));
+        cmd.arg(installation.path.join(service.entry()));
         return Ok(cmd);
     }
-    Ok(quiet_command(installation.path))
+    Ok(quiet_command(&installation.path))
 }
 
-fn run_npm(cmd: &mut Command) -> Result<()> {
+fn run_npm(cmd: &mut Command) -> Result<Vec<u8>> {
     let output = cmd
         .stdin(Stdio::null())
         .output()
@@ -116,28 +172,35 @@ fn run_npm(cmd: &mut Command) -> Result<()> {
             .collect::<Vec<_>>()
             .join("\n");
         return Err(format!(
-            "安装失败（{}）。请检查 npm 网络连接和 Node.js 版本。\n{detail}",
+            "npm 操作失败（{}）。请检查网络连接、写入权限和 Node.js 版本。\n{detail}",
             output.status
         ));
     }
-    Ok(())
+    Ok(output.stdout)
 }
 
-fn install(paths: &Paths) -> Result<()> {
-    if Installation::detect(paths).is_some() {
-        return Ok(());
-    }
-    let npm = search(if cfg!(windows) { "npm.cmd" } else { "npm" })
-        .ok_or("请先安装 Node.js 和 npm，然后重新打开本工具。")?;
+fn stage_install(
+    paths: &Paths,
+    service: Service,
+    npm: &Path,
+    version: &str,
+) -> Result<tempfile::TempDir> {
     fs::create_dir_all(&paths.state).map_err(|_| "无法创建安装目录。")?;
     let stage = tempfile::Builder::new()
-        .prefix("dsh-install-")
+        .prefix(&format!("{}-install-", service.bin()))
         .tempdir_in(&paths.state)
         .map_err(|_| "无法创建安装临时目录。")?;
     // Use an isolated runtime when the user's Node is older than the published CLI requires.
-    let compatible = search(node_name()).is_some_and(|node| quiet_command(node)
-        .args(["-e", "const [a,b]=process.versions.node.split('.').map(Number);process.exit(a>24||a===24&&b>=9?0:1)"])
-        .status().is_ok_and(|s| s.success()));
+    let version_check = match service {
+        Service::Dsh => "const [a,b]=process.versions.node.split('.').map(Number);process.exit(a>24||a===24&&b>=9?0:1)",
+        Service::OpenClaw => "const [a,b]=process.versions.node.split('.').map(Number);process.exit(a>26||a===26&&b>=1||a===24&&b>=16?0:1)",
+    };
+    let compatible = search(node_name()).is_some_and(|node| {
+        quiet_command(node)
+            .args(["-e", version_check])
+            .status()
+            .is_ok_and(|s| s.success())
+    });
     let mut cmd = if compatible {
         quiet_command(npm)
     } else {
@@ -163,17 +226,21 @@ fn install(paths: &Paths) -> Result<()> {
             "--prefix",
         ])
         .arg(stage.path())
-        .arg("@deepseek-ai/dsh@latest"),
+        .arg(format!("{}@{version}", service.package())),
     )?;
-    if !stage
-        .path()
-        .join("node_modules/@deepseek-ai/dsh/lib/bin.js")
-        .is_file()
-    {
-        return Err("安装包缺少 dsh 启动入口。".into());
+    if !stage.path().join(service.entry()).is_file() {
+        return Err(format!("安装包缺少 {} 启动入口。", service.bin()));
     }
-    fs::rename(stage.path(), paths.state.join("deepseek-harness"))
-        .map_err(|e| format!("无法完成 Harness 安装：{e}"))
+    Ok(stage)
+}
+
+fn install(paths: &Paths, service: Service) -> Result<()> {
+    if Installation::detect(paths, service).is_some() {
+        return Ok(());
+    }
+    let stage = stage_install(paths, service, &Installation::npm()?, "latest")?;
+    fs::rename(stage.path(), paths.state.join(service.dir()))
+        .map_err(|e| format!("无法完成 {} 安装：{e}", service.bin()))
 }
 
 fn entry_url(line: &str) -> Option<String> {
@@ -229,8 +296,50 @@ fn terminate(child: &mut Child) -> Result<()> {
     Ok(())
 }
 
-fn start(paths: &Paths) -> Result<Server> {
-    let mut cmd = launcher(paths)?;
+fn dashboard_url(paths: &Paths) -> Result<String> {
+    let run = |flag| -> Result<std::process::Output> {
+        launcher(paths, Service::OpenClaw)?
+            .args(["dashboard", flag])
+            .env("OPENCLAW_CONFIG_PATH", &paths.openclaw_config)
+            .env("OPENCLAW_STATE_DIR", &paths.openclaw_state)
+            .env("NO_COLOR", "1")
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|_| "无法获取 OpenClaw 控制台地址。".into())
+    };
+    let output = run("--json")?;
+    let address = if output.status.success() {
+        let data: serde_json::Value = serde_json::from_slice(&output.stdout)
+            .map_err(|_| "OpenClaw 返回的控制台信息无效。")?;
+        data["browserUrl"]
+            .as_str()
+            .or_else(|| data["url"].as_str())
+            .map(str::to_owned)
+    } else if String::from_utf8_lossy(&output.stderr).contains("unknown option") {
+        // Older releases print the authenticated URL and do not support JSON output.
+        let output = run("--no-open")?;
+        String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .find_map(|line| {
+                line.trim()
+                    .strip_prefix("Dashboard URL: ")
+                    .map(str::to_owned)
+            })
+    } else {
+        None
+    };
+    address
+        .and_then(|s| url::Url::parse(s.trim()).ok())
+        .filter(|u| {
+            matches!(u.scheme(), "http" | "https")
+                && matches!(u.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"))
+        })
+        .map(String::from)
+        .ok_or_else(|| "未获取到 OpenClaw 本机控制台地址。".into())
+}
+
+fn start(paths: &Paths, service: Service) -> Result<Server> {
+    let mut cmd = launcher(paths, service)?;
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -239,40 +348,61 @@ fn start(paths: &Paths) -> Result<Server> {
     if let Some(home) = dirs::home_dir() {
         cmd.current_dir(home);
     }
+    match service {
+        Service::Dsh => {
+            cmd.args(["web", "--no-open", "--host", "127.0.0.1", "--port", "0"])
+                .env("DSH_HOME", &paths.dsh);
+        }
+        Service::OpenClaw => {
+            cmd.args([
+                "gateway",
+                "run",
+                "--bind",
+                "loopback",
+                "--allow-unconfigured",
+            ])
+            .env("OPENCLAW_CONFIG_PATH", &paths.openclaw_config)
+            .env("OPENCLAW_STATE_DIR", &paths.openclaw_state)
+            .env("NO_COLOR", "1");
+        }
+    }
     let mut child = cmd
-        .args(["web", "--no-open", "--host", "127.0.0.1", "--port", "0"])
-        .env("DSH_HOME", &paths.dsh)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("无法启动 DeepSeek Harness：{e}"))?;
+        .map_err(|e| format!("无法启动 {}：{e}", service.bin()))?;
     let (send, receive) = mpsc::sync_channel(1);
-    let stdout = child.stdout.take().unwrap();
-    thread::spawn(move || {
-        // Continue draining stdout after readiness so later plugin output cannot block the server.
-        for line in BufReader::new(stdout)
-            .lines()
-            .map_while(std::result::Result::ok)
-        {
-            if let Some(url) = entry_url(&line) {
-                let _ = send.try_send(url);
-            }
-        }
-    });
+    let output = output::Output::capture(
+        service,
+        child.stderr.take().unwrap(),
+        child.stdout.take().unwrap(),
+        send,
+    );
     let deadline = Instant::now() + Duration::from_secs(90);
     loop {
         if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
-            return Err(format!(
-                "Harness 启动时退出（{status}）。请检查 Node.js 版本和 Harness Web 配置。"
+            return Err(output.failure(
+                paths,
+                service,
+                format!("{} 启动时退出（{status}）", service.bin()),
             ));
         }
-        if let Ok(url) = receive.recv_timeout(Duration::from_millis(150)) {
-            return Ok(Server { child, url });
+        match receive.recv_timeout(Duration::from_millis(150)) {
+            Ok(url) => return Ok(Server { child, url, output }),
+            Err(mpsc::RecvTimeoutError::Disconnected) => thread::sleep(Duration::from_millis(50)),
+            Err(mpsc::RecvTimeoutError::Timeout) => (),
         }
         if Instant::now() >= deadline {
-            terminate(&mut child)?;
-            return Err("等待 Harness 返回 Web 地址超时，已停止本次启动。".into());
+            let stopped = terminate(&mut child).map_or_else(
+                |e| format!("停止进程失败：{e}"),
+                |_| "已停止本次启动".into(),
+            );
+            return Err(output.failure(
+                paths,
+                service,
+                format!("{} 启动超时（90 秒），{stopped}", service.bin()),
+            ));
         }
     }
 }
@@ -281,24 +411,39 @@ impl Harness {
     fn operate(
         &self,
         paths: &Paths,
+        service: Service,
         action: Option<Action>,
         target: Option<&Installation>,
     ) -> Result<Status> {
-        let mut server = self.0.lock().map_err(|_| "Harness 状态不可用。")?;
+        let slot = match service {
+            Service::Dsh => &self.dsh,
+            Service::OpenClaw => &self.openclaw,
+        };
+        let mut state = slot.lock().map_err(|_| "服务状态不可用。")?;
+        let ServiceState {
+            server,
+            external_version,
+            last_failure,
+        } = &mut *state;
         if let Some(s) = server.as_mut() {
-            if s.child.try_wait().map_err(|e| e.to_string())?.is_some() {
+            if let Some(status) = s.child.try_wait().map_err(|e| e.to_string())? {
+                if !status.success() {
+                    *last_failure = Some(s.output.failure(
+                        paths,
+                        service,
+                        format!("{} 进程退出（{status}）", service.bin()),
+                    ));
+                }
                 *server = None;
             }
         }
-        let installation = Installation::detect(paths);
-        if matches!(action, Some(Action::Uninstall)) {
-            let current = installation
-                .as_ref()
-                .ok_or("未找到 DeepSeek Harness 安装。")?;
+        let installation = Installation::detect(paths, service);
+        if matches!(action, Some(Action::Uninstall | Action::Update)) {
+            let current = installation.as_ref().ok_or("未找到当前服务的安装。")?;
             if Some(current) != target {
-                return Err("安装位置已变化，请刷新后重新卸载。".into());
+                return Err("安装位置已变化，请刷新后重试。".into());
             }
-            current.check_uninstall(paths)?;
+            current.check_change(paths, service)?;
         }
         if matches!(
             action,
@@ -309,28 +454,65 @@ impl Harness {
             }
             *server = None;
         }
+        let mut url = None;
         match action {
-            Some(Action::Install) => install(paths)?,
-            Some(Action::Uninstall) => installation.as_ref().unwrap().uninstall(paths)?,
+            Some(Action::Dashboard) if service == Service::OpenClaw => {
+                if server.is_none() {
+                    return Err("OpenClaw 服务已经停止。".into());
+                }
+                url = Some(dashboard_url(paths)?);
+            }
+            Some(Action::Install) => install(paths, service)?,
+            Some(Action::Update) => {
+                update::update(paths, service, installation.as_ref().unwrap(), server)?
+            }
+            Some(Action::Uninstall) => {
+                installation.as_ref().unwrap().uninstall(paths, service)?;
+                *last_failure = None;
+            }
             Some(Action::Start | Action::Restart) if server.is_none() => {
-                *server = Some(start(paths)?)
+                *last_failure = None;
+                *server = Some(
+                    start(paths, service)
+                        .inspect_err(|error| *last_failure = Some(error.clone()))?,
+                );
             }
             _ => {}
         }
-        let installation = if matches!(action, Some(Action::Install | Action::Uninstall)) {
-            Installation::detect(paths)
+        let installation = if matches!(
+            action,
+            Some(Action::Install | Action::Update | Action::Uninstall)
+        ) {
+            Installation::detect(paths, service)
         } else {
             installation
         };
         Ok(Status {
+            running: server.is_some(),
+            last_failure: if server.is_none() {
+                last_failure.clone()
+            } else {
+                None
+            },
             installed: installation.is_some(),
+            version: installation.as_ref().and_then(|i| match i.source {
+                Source::External => ExternalVersion::lookup(&i.path, external_version),
+                _ => i.version(service).map(|v| v.to_string()),
+            }),
             installation,
-            url: server.as_ref().map(|s| s.url.clone()),
+            url: url.or_else(|| {
+                server
+                    .as_ref()
+                    .filter(|s| !s.url.is_empty())
+                    .map(|s| s.url.clone())
+            }),
         })
     }
     pub fn shutdown(&self) {
-        if let Ok(mut state) = self.0.lock() {
-            state.take();
+        for slot in [&self.dsh, &self.openclaw] {
+            if let Ok(mut state) = slot.lock() {
+                state.server.take();
+            }
         }
     }
 }
@@ -338,32 +520,44 @@ impl Harness {
 async fn operate(
     harness: State<'_, Harness>,
     paths: State<'_, Paths>,
+    service: Service,
     action: Option<Action>,
     target: Option<Installation>,
 ) -> Result<Status> {
     let harness = harness.inner().clone();
     let paths = paths.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || harness.operate(&paths, action, target.as_ref()))
-        .await
-        .map_err(|_| "Harness 操作失败。")?
+    tauri::async_runtime::spawn_blocking(move || {
+        harness.operate(&paths, service, action, target.as_ref())
+    })
+    .await
+    .map_err(|_| "Harness 操作失败。")?
 }
 
 #[tauri::command]
 pub async fn harness_status(
     harness: State<'_, Harness>,
     paths: State<'_, Paths>,
+    app: Option<Service>,
 ) -> Result<Status> {
-    operate(harness, paths, None, None).await
+    operate(harness, paths, app.unwrap_or_default(), None, None).await
 }
 
 #[tauri::command]
 pub async fn harness_control(
     harness: State<'_, Harness>,
     paths: State<'_, Paths>,
+    app: Option<Service>,
     action: Action,
     target: Option<Installation>,
 ) -> Result<Status> {
-    operate(harness, paths, Some(action), target).await
+    operate(
+        harness,
+        paths,
+        app.unwrap_or_default(),
+        Some(action),
+        target,
+    )
+    .await
 }
 
 #[cfg(test)]
@@ -384,21 +578,21 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let mut paths = Paths::test(temp.path());
         let root = paths.state.join("deepseek-harness");
-        let bin = root.join(installation::MANAGED_ENTRY);
+        let bin = root.join(Service::Dsh.entry());
         fs::create_dir_all(bin.parent().unwrap()).unwrap();
         fs::write(&bin, "").unwrap();
         fs::create_dir_all(root.join("runtime")).unwrap();
         let store = paths.state.join("dsh.json");
         fs::write(&store, "profiles").unwrap();
-        let target = Installation::detect(&paths).unwrap();
+        let target = Installation::detect(&paths, Service::Dsh).unwrap();
         let harness = Harness::default();
         assert!(harness
-            .operate(&paths, Some(Action::Uninstall), None)
+            .operate(&paths, Service::Dsh, Some(Action::Uninstall), None)
             .is_err());
         let data = paths.dsh.clone();
         paths.dsh = root.join("users");
         assert!(harness
-            .operate(&paths, Some(Action::Uninstall), Some(&target))
+            .operate(&paths, Service::Dsh, Some(Action::Uninstall), Some(&target))
             .is_err());
         assert!(bin.is_file());
         paths.dsh = data;
@@ -406,11 +600,71 @@ mod tests {
         let key = paths.dsh.join(".credentials.yaml");
         fs::write(&key, "fixture").unwrap();
         harness
-            .operate(&paths, Some(Action::Uninstall), Some(&target))
+            .operate(&paths, Service::Dsh, Some(Action::Uninstall), Some(&target))
             .unwrap();
         assert!(!root.exists());
         assert_eq!(fs::read_to_string(store).unwrap(), "profiles");
         assert_eq!(fs::read_to_string(key).unwrap(), "fixture");
+    }
+
+    #[tokio::test]
+    #[ignore = "starts an installed OpenClaw CLI with a disposable local gateway"]
+    async fn installed_openclaw_gateway_lifecycle() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = Paths::test(temp.path());
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let config = serde_json::json!({
+            "gateway":{"mode":"local","port":port,"auth":{"mode":"token","token":"only-for-this-local-test"}},
+            "agents":{"defaults":{"workspace":temp.path().join("workspace")}},
+            "plugins":{"enabled":false}
+        });
+        fs::create_dir_all(&paths.openclaw_state).unwrap();
+        fs::write(&paths.openclaw_config, config.to_string()).unwrap();
+        let profile = crate::store::Profile {
+            model: "gpt-4o".into(),
+            base_url: "http://127.0.0.1:9/v1".into(),
+            api_key: "fixture".into(),
+            ..Default::default()
+        };
+        paths
+            .save(crate::store::AppId::OpenClaw, profile, true)
+            .unwrap();
+        let harness = Harness::default();
+        for action in [Action::Start, Action::Restart] {
+            assert!(
+                harness
+                    .operate(&paths, Service::OpenClaw, Some(action), None)
+                    .unwrap()
+                    .running
+            );
+            let client = reqwest::Client::builder().no_proxy().build().unwrap();
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                if client
+                    .get(format!("http://127.0.0.1:{port}/healthz"))
+                    .send()
+                    .await
+                    .is_ok_and(|r| r.status().is_success())
+                {
+                    break;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "OpenClaw healthz did not become ready"
+                );
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+        }
+        assert!(
+            !harness
+                .operate(&paths, Service::OpenClaw, Some(Action::Stop), None)
+                .unwrap()
+                .running
+        );
     }
 
     #[tokio::test]
@@ -429,12 +683,14 @@ mod tests {
         paths.save(crate::store::AppId::Dsh, profile, true).unwrap();
         assert!(
             harness
-                .operate(&paths, Some(Action::Install), None)
+                .operate(&paths, Service::Dsh, Some(Action::Install), None)
                 .unwrap()
                 .installed
         );
         for action in [Action::Start, Action::Restart] {
-            let state = harness.operate(&paths, Some(action), None).unwrap();
+            let state = harness
+                .operate(&paths, Service::Dsh, Some(action), None)
+                .unwrap();
             let url = state.url.unwrap();
             let client = reqwest::Client::builder()
                 .no_proxy()
@@ -466,18 +722,23 @@ mod tests {
                 index.status()
             );
         }
-        let install = Installation::detect(&paths).unwrap();
+        let install = Installation::detect(&paths, Service::Dsh).unwrap();
         // Only uninstall the disposable instance the test itself installed.
         if install.source == Source::Managed {
             let after = harness
-                .operate(&paths, Some(Action::Uninstall), Some(&install))
+                .operate(
+                    &paths,
+                    Service::Dsh,
+                    Some(Action::Uninstall),
+                    Some(&install),
+                )
                 .unwrap();
             assert!(after.url.is_none());
             assert!(!install.path.exists());
             assert!(paths.config(crate::store::AppId::Dsh).is_file());
         } else {
             assert!(harness
-                .operate(&paths, Some(Action::Stop), None)
+                .operate(&paths, Service::Dsh, Some(Action::Stop), None)
                 .unwrap()
                 .url
                 .is_none());

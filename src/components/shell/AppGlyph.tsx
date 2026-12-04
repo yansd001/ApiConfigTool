@@ -3,6 +3,7 @@ import { Monitor, Terminal } from "lucide-react";
 import type { AppId } from "@/lib/api";
 import claude from "@/assets/claude.svg";
 import deepseek from "@/assets/deepseek.svg";
+import openclaw from "@/assets/openclaw.svg";
 import openai from "@/assets/openai.svg";
 
 const logos: Record<AppId, string> = {
@@ -10,6 +11,7 @@ const logos: Record<AppId, string> = {
   claude,
   "claude-desktop": claude,
   dsh: deepseek,
+  openclaw,
 };
 
 export function AppGlyph({ app, size = 20 }: { app: AppId; size?: number }) {

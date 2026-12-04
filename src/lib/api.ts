@@ -3,7 +3,13 @@ import metadata from "../../package.json";
 export const appVersion = metadata.version;
 export const appBuild = import.meta.env.VITE_APP_BUILD as string | undefined;
 
-export const apps = ["codex", "claude", "claude-desktop", "dsh"] as const;
+export const apps = [
+  "codex",
+  "claude",
+  "claude-desktop",
+  "dsh",
+  "openclaw",
+] as const;
 export type AppId = (typeof apps)[number];
 export type DesktopClient = "vscode" | "chatgpt" | "claude";
 export type Section = "providers" | "terminal" | "skills" | "workspace";
@@ -12,18 +18,35 @@ export const appNames: Record<AppId, string> = {
   claude: "Claude Code",
   "claude-desktop": "Claude Desktop",
   dsh: "DeepSeek Harness",
+  openclaw: "OpenClaw",
 };
+export type ServiceApp = "dsh" | "openclaw";
+export const isServiceApp = (app: AppId): app is ServiceApp =>
+  app === "dsh" || app === "openclaw";
+export interface ModelInfo {
+  id: string;
+  vision: boolean | null;
+  contextWindow: number | null;
+  maxTokens: number | null;
+  reasoning: boolean | null;
+}
 export type HarnessAction =
-  "install" | "uninstall" | "start" | "restart" | "stop";
+  "install" | "update" | "uninstall" | "start" | "restart" | "stop" | "dashboard";
 export interface HarnessInstallation {
   source: "managed" | "globalNpm" | "external";
   path: string;
 }
 export interface HarnessStatus {
+  running: boolean;
+  lastFailure: string | null;
   installed: boolean;
+  version: string | null;
   installation: HarnessInstallation | null;
   url: string | null;
 }
+export type HarnessRelease =
+  | { status: "latest" | "ahead" }
+  | { status: "available"; version: string };
 export type HarnessProtocol =
   | "openai-completions"
   | "openai-responses"
@@ -38,6 +61,7 @@ export interface Profile {
   notes: string;
   configText: string | null;
   protocol?: HarnessProtocol;
+  modelInfo?: ModelInfo;
   balance?: BalanceConfig;
 }
 export interface BalanceConfig {
@@ -141,9 +165,15 @@ export const emptyProfile = (): Profile => ({
 });
 export const desktop = isTauri();
 export const api = {
-  harnessStatus: () => invoke<HarnessStatus>("harness_status"),
-  harnessControl: (action: HarnessAction, target?: HarnessInstallation) =>
-    invoke<HarnessStatus>("harness_control", { action, target }),
+  harnessStatus: (app: ServiceApp) =>
+    invoke<HarnessStatus>("harness_status", { app }),
+  harnessCheckVersion: (app: ServiceApp, version: string) =>
+    invoke<HarnessRelease>("harness_check_version", { app, version }),
+  harnessControl: (
+    app: ServiceApp,
+    action: HarnessAction,
+    target?: HarnessInstallation,
+  ) => invoke<HarnessStatus>("harness_control", { app, action, target }),
   checkForUpdates: () => invoke<number | null>("check_for_updates"),
   installUpdate: (build: number, onProgress: (text: string) => void) => {
     const progress = new Channel<string>();
@@ -190,7 +220,9 @@ export const api = {
     baseUrl: string,
     apiKey: string,
     protocol?: HarnessProtocol,
-  ) => invoke<string[]>("fetch_models", { app, baseUrl, apiKey, protocol }),
+  ) => invoke<ModelInfo[]>("fetch_models", { app, baseUrl, apiKey, protocol }),
+  inspectModel: (profile: Profile) =>
+    invoke<ModelInfo>("inspect_model", { profile }),
   balance: (profile: Profile, force = false) =>
     invoke<BalanceState>("fetch_balance", { profile, force }),
   topupInfo: (profile: Profile) =>

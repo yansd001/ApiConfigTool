@@ -60,6 +60,109 @@ fn harness_accepts_the_empty_factory_patch_and_rejects_corrupt_yaml() {
 }
 
 #[test]
+fn model_metadata_is_saved_before_activation_and_applied_to_harness_yaml() {
+    let (_dir, paths) = fixture();
+    let mut p = profile();
+    p.model = "gpt-4o".into();
+    p.model_info = models::from_response(AppId::Dsh, false, &json!({"data": [
+        {"id":"gpt-4o","architecture":{"input_modalities":["text"]},"context_length":65536}
+    ]})).unwrap().pop();
+    let saved = paths.save(AppId::Dsh, p, false).unwrap().profiles.remove(0);
+    let info = saved.model_info.unwrap();
+    assert_eq!((info.vision, info.context_window, info.max_tokens), (Some(false), Some(65536), Some(16384)));
+    assert!(!paths.config(AppId::Dsh).exists());
+    paths.activate(AppId::Dsh, &saved.id).unwrap();
+    let doc: serde_yaml_ng::Value = serde_yaml_ng::from_str(&fs::read_to_string(paths.config(AppId::Dsh)).unwrap()).unwrap();
+    let id = format!("api-config-{}", saved.id);
+    let model = &doc[0]["config"]["providers"][&id]["models"][0];
+    assert_eq!(serde_json::to_value(model).unwrap(), json!({"id":"gpt-4o","input":["text"],"contextWindow":65536,"maxTokens":16384}));
+    let data = json!({"provider":{"api":"openai-completions","baseURL":"https://example.com/v1",
+        "models":[{"id":"gpt-4o","input":["text"],"contextWindow":1024},{"id":"gpt-4o-mini"},{"id":"custom-vision-alias"}]},
+        "apiKey":"fixture","model":"gpt-4o"});
+    let parsed = config::parse(AppId::Dsh, &data.to_string(), profile()).unwrap();
+    let route = dsh_config::route(AppId::Dsh, &parsed).unwrap();
+    assert_eq!(route["models"][0]["input"], json!(["text"]));
+    assert_eq!(route["models"][0]["contextWindow"], 1024);
+    assert_eq!(route["models"][1]["input"], json!(["text","image"]));
+    assert_eq!(route["models"][2], json!({"id":"custom-vision-alias"}));
+}
+
+#[test]
+fn openclaw_merges_profiles_and_preserves_json5_settings() {
+    let (_dir, paths) = fixture();
+    let app = AppId::OpenClaw;
+    let path = paths.config(app);
+    let source = "{ // my gateway\n gateway: {port: 19432}, models: {mode:'replace',providers:{keep:{models:[]}}}, agents:{defaults:{model:{primary:'keep/a',fallbacks:['keep/b']}, models:{'keep/a':{alias:'A'}}}} }";
+    write(&path, source);
+    let mut p = profile();
+    p.model = "gpt-4o".into();
+    let saved = paths.save(app, p, false).unwrap().profiles.remove(0);
+    assert_eq!(fs::read_to_string(&path).unwrap(), source);
+    assert_eq!(paths.activate(app, &saved.id).unwrap().active_id, Some(saved.id.clone()));
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(text.contains("// my gateway"));
+    let live: serde_json::Value = json_five::from_str(&text).unwrap();
+    let id = format!("api-config-{}", saved.id);
+    let primary = format!("{id}/gpt-4o");
+    let provider = &live["models"]["providers"][&id];
+    assert_eq!(provider["apiKey"], "test-key");
+    assert_eq!(provider["baseUrl"], saved.base_url);
+    assert_eq!(provider["models"][0]["input"], json!(["text","image"]));
+    assert_eq!(live["models"]["mode"], "replace");
+    assert_eq!(live["agents"]["defaults"]["model"]["fallbacks"], json!(["keep/b"]));
+    assert_eq!(live["agents"]["defaults"]["model"]["primary"], primary);
+    assert_eq!(live["agents"]["defaults"]["models"][primary], json!({}));
+    assert_eq!(paths.import(app).unwrap().profiles.len(), 1);
+    write(&path, "{gateway: [broken}");
+    assert!(paths.activate(app, &saved.id).is_err());
+    assert_eq!(fs::read_to_string(path).unwrap(), "{gateway: [broken}");
+}
+
+#[test]
+fn openclaw_writes_through_the_installed_validator_and_preserves_a_rejected_activation() {
+    let (_dir, paths) = fixture();
+    let app = AppId::OpenClaw;
+    let path = paths.config(app);
+    let install = paths.state.join("openclaw-cli/node_modules/openclaw/openclaw.mjs");
+    write(&install, r#"
+import fs from 'node:fs';
+const file = process.env.OPENCLAW_CONFIG_PATH;
+const config = JSON.parse(fs.readFileSync(file, 'utf8'));
+if (process.argv[2] === 'doctor') {
+    delete config.meta.lastTouchedAt;
+    fs.writeFileSync(file, JSON.stringify(config));
+} else if (process.argv.slice(2).join(' ') === 'config validate --json') {
+    const issues = [];
+    if (config.meta.lastTouchedAt) issues.push({path:'meta',message:'Unrecognized key: "lastTouchedAt"'});
+    if (Object.values(config.models?.providers ?? {}).some(p => p.models?.some(m => m.id === 'invalid-test-model')))
+        issues.push({path:'models.providers',message:'Invalid test model'});
+    console.log(JSON.stringify({valid:issues.length === 0,issues}));
+    process.exitCode = issues.length ? 1 : 0;
+} else process.exitCode = 1;
+"#);
+    let original = r#"{"meta":{"lastTouchedAt":"old"},"agents":{"defaults":{"models":{"keep/a":{"alias":"A"}},"modelPolicy":{"allow":["keep/a"]}}}}"#;
+    write(&path, original);
+    let saved = paths.save(app, profile(), false).unwrap().profiles.remove(0);
+    assert_eq!(fs::read_to_string(&path).unwrap(), original);
+    paths.activate(app, &saved.id).unwrap();
+    let migrated = fs::read_to_string(&path).unwrap();
+    let config: serde_json::Value = serde_json::from_str(&migrated).unwrap();
+    assert!(config["meta"].get("lastTouchedAt").is_none());
+    let defaults = &config["agents"]["defaults"];
+    assert_eq!(defaults["modelPolicy"]["allow"], json!(["keep/a", defaults["model"]["primary"]]));
+    assert_eq!(defaults["models"], json!({"keep/a":{"alias":"A"}}));
+    let mut invalid = saved.clone();
+    invalid.config_text = None;
+    invalid.model = "invalid-test-model".into();
+    assert!(paths.save(app, invalid, true).err().unwrap().contains("Invalid test model"));
+    assert_eq!(fs::read_to_string(&path).unwrap(), migrated);
+    assert_eq!(paths.list(app).unwrap().profiles[0].model, saved.model);
+    let backup = fs::read_dir(paths.state.join("backups")).unwrap().flatten()
+        .map(|entry| entry.path().join("openclaw.before-migration.json")).find(|path| path.is_file()).unwrap();
+    assert_eq!(fs::read_to_string(backup).unwrap(), original);
+}
+
+#[test]
 fn codex_account_switch_preserves_fresh_login_and_can_return_to_api() {
     let (_dir, paths) = fixture();
     let auth_path = paths.codex.join("auth.json");
@@ -488,7 +591,7 @@ fn model_fetch_preserves_path_filters_desktop_ids_and_deduplicates() {
         None,
     ))
     .unwrap();
-    assert_eq!(result, vec!["claude-sonnet-4-6"]);
+    assert_eq!(result.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), vec!["claude-sonnet-4-6"]);
     let request = server.join().unwrap();
     assert!(request.starts_with("GET /gateway/v1/models "));
     assert!(request

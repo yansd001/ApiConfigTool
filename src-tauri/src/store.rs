@@ -17,6 +17,8 @@ pub enum AppId {
     Desktop,
     #[serde(rename = "dsh")]
     Dsh,
+    #[serde(rename = "openclaw")]
+    OpenClaw,
 }
 impl AppId {
     pub fn key(self) -> &'static str {
@@ -25,6 +27,7 @@ impl AppId {
             Self::Claude => "claude",
             Self::Desktop => "claude-desktop",
             Self::Dsh => "dsh",
+            Self::OpenClaw => "openclaw",
         }
     }
 }
@@ -48,6 +51,8 @@ pub struct Profile {
     pub config_text: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub protocol: Option<crate::dsh_config::Protocol>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_info: Option<crate::models::ModelInfo>,
     #[serde(default)]
     pub balance: crate::balance::BalanceConfig,
 }
@@ -90,6 +95,8 @@ pub struct Paths {
     pub codex: PathBuf,
     pub claude: PathBuf,
     pub dsh: PathBuf,
+    pub openclaw_config: PathBuf,
+    pub openclaw_state: PathBuf,
     pub desktop: PathBuf,
     pub desktop_threep: PathBuf,
 }
@@ -136,11 +143,14 @@ impl Paths {
             }
             exact
         };
+        let openclaw_state = override_path("OPENCLAW_STATE_DIR", user_dir.join(".openclaw"));
         Ok(Self {
             state: override_path("API_CONFIG_TOOL_HOME", user_dir.join(".api-config-tool")),
             codex: override_path("CODEX_HOME", user_dir.join(".codex")),
             claude: override_path("CLAUDE_CONFIG_DIR", user_dir.join(".claude")),
             dsh: override_path("DSH_HOME", user_dir.join(".dsh")),
+            openclaw_config: override_path("OPENCLAW_CONFIG_PATH", openclaw_state.join("openclaw.json")),
+            openclaw_state,
             desktop: desktop_dir("Claude"),
             desktop_threep: desktop_dir("Claude-3p"),
         })
@@ -149,6 +159,7 @@ impl Paths {
         match app {
             AppId::Codex => self.codex.join("config.toml"),
             AppId::Claude => self.claude.join("settings.json"),
+            AppId::OpenClaw => self.openclaw_config.clone(),
             AppId::Dsh => self.dsh.join("profiles/web/cordis.patch.yml"),
             AppId::Desktop => self
                 .desktop_threep
@@ -168,7 +179,7 @@ impl Paths {
             let legacy = match app {
                 AppId::Codex => Some(self.codex.join("apiconfig_state.json")),
                 AppId::Claude => Some(self.claude.join("apiconfig_claude_state.json")),
-                AppId::Desktop | AppId::Dsh => None,
+                AppId::Desktop | AppId::Dsh | AppId::OpenClaw => None,
             };
             let value = legacy.as_deref().map(files::read).transpose()?.flatten();
             if value.is_some() {
@@ -263,6 +274,9 @@ impl Paths {
         } else {
             config::validate(app, profile)?
         };
+        if matches!(app, AppId::Dsh | AppId::OpenClaw) {
+            profile.model_info = Some(crate::models::resolved(&profile)?);
+        }
         if profile.id.is_empty() {
             profile.id = uuid::Uuid::new_v4().to_string();
             store.profiles.push(profile.clone());
@@ -275,7 +289,7 @@ impl Paths {
             *row = profile.clone();
         }
         let mut edits = if activate {
-            config::projection(self, app, &profile)?
+            self.activation_edits(app, &profile)?
         } else {
             Vec::new()
         };
@@ -303,12 +317,19 @@ impl Paths {
         } else {
             config::validate(app, p)?
         };
-        let mut edits = config::projection(self, app, &p)?;
+        let mut edits = self.activation_edits(app, &p)?;
         store.active_id = Some(id.into());
         edits.push(self.store_edit(app, &store)?);
         files::commit(&edits, &self.state.join("backups"))?;
         self.snapshot(app)
     }
+    fn activation_edits(&self, app: AppId, profile: &Profile) -> Result<Vec<Edit>> {
+        if app == AppId::OpenClaw {
+            return crate::dsh::config_check::activation_edits(self, profile);
+        }
+        config::projection(self, app, profile)
+    }
+
     pub fn delete(&self, app: AppId, id: &str) -> Result<Snapshot> {
         let _guard = files::lock(&self.state)?;
         let mut store = self.load(app)?;
@@ -370,6 +391,8 @@ impl Paths {
         }
         let mut p = if app == AppId::Dsh {
             crate::dsh_config::import(self, &source)?
+        } else if app == AppId::OpenClaw {
+            crate::openclaw_config::import(&source)?
         } else {
             config::parse(
                 app,
@@ -412,6 +435,8 @@ impl Paths {
             codex: root.join("codex"),
             claude: root.join("claude"),
             dsh: root.join("dsh"),
+            openclaw_state: root.join("openclaw"),
+            openclaw_config: root.join("openclaw/openclaw.json"),
             desktop: root.join("Claude"),
             desktop_threep: root.join("Claude-3p"),
         }

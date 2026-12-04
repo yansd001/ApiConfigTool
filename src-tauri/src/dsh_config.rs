@@ -68,15 +68,22 @@ fn plugin_config(rows: &Sequence, id: &str) -> Result<Mapping> {
 }
 
 // Source editing is scoped to one provider. Native YAML keeps only a credential reference.
-fn route(p: &Profile) -> Result<Value> {
+pub fn route(app: AppId, p: &Profile) -> Result<Value> {
     let mut route = match &p.config_text {
         Some(text) => files::json(text)?["provider"].clone(),
         None => json!({}),
     };
     let obj = route.as_object_mut().ok_or("provider 必须是对象。")?;
-    obj.remove("apiKeyEnv");
+    let openclaw = app == AppId::OpenClaw;
+    if !openclaw {
+        obj.remove("apiKeyEnv");
+    }
     obj.insert("api".into(), json!(p.protocol.unwrap_or_default()));
-    obj.insert("baseURL".into(), json!(p.base_url));
+    let url_key = if openclaw { "baseUrl" } else { "baseURL" };
+    obj.insert(url_key.into(), json!(p.base_url));
+    if openclaw {
+        obj.insert("apiKey".into(), json!(p.api_key));
+    }
     let models = obj
         .entry("models")
         .or_insert_with(|| json!([]))
@@ -85,25 +92,48 @@ fn route(p: &Profile) -> Result<Value> {
     if !models.iter().any(|m| m["id"] == p.model) {
         models.insert(0, json!({"id": p.model}));
     }
+    for model in models {
+        crate::models::complete(model, p.model_info.as_ref(), openclaw)?;
+    }
     Ok(route)
 }
 
-pub fn preview(p: &Profile) -> Result<String> {
-    serde_json::to_string_pretty(
-        &json!({"provider": route(p)?, "model": p.model, "apiKey": p.api_key}),
-    )
+pub fn preview(app: AppId, p: &Profile) -> Result<String> {
+    serde_json::to_string_pretty(&if app == AppId::OpenClaw {
+        json!({"provider": route(app, p)?, "model": p.model})
+    } else {
+        json!({"provider": route(app, p)?, "model": p.model, "apiKey": p.api_key})
+    })
     .map_err(|_| "无法生成提供商配置。".into())
 }
 
-pub fn parse(source: &str, mut p: Profile) -> Result<Profile> {
+pub fn parse(app: AppId, source: &str, mut p: Profile) -> Result<Profile> {
     let data = files::json(source)?;
     let route = &data["provider"];
-    p.protocol = Some(
-        serde_json::from_value(route["api"].clone()).map_err(|_| "不支持的 Harness API 协议。")?,
+    let previous = (
+        p.base_url.clone(),
+        p.api_key.clone(),
+        p.protocol.unwrap_or_default(),
     );
-    p.base_url = route["baseURL"].as_str().unwrap_or_default().into();
-    p.api_key = data["apiKey"].as_str().unwrap_or_default().into();
+    p.protocol =
+        Some(serde_json::from_value(route["api"].clone()).map_err(|_| "不支持的 API 协议。")?);
+    let openclaw = app == AppId::OpenClaw;
+    p.base_url = route[if openclaw { "baseUrl" } else { "baseURL" }]
+        .as_str()
+        .unwrap_or_default()
+        .into();
+    p.api_key = (if openclaw {
+        &route["apiKey"]
+    } else {
+        &data["apiKey"]
+    })
+    .as_str()
+    .unwrap_or_default()
+    .into();
     p.model = data["model"].as_str().unwrap_or_default().into();
+    if previous.0 != p.base_url || previous.1 != p.api_key || Some(previous.2) != p.protocol {
+        p.model_info = None;
+    }
     if !route["models"].as_array().is_some_and(|models| {
         models
             .iter()
@@ -113,7 +143,9 @@ pub fn parse(source: &str, mut p: Profile) -> Result<Profile> {
         return Err("请在 provider.models 中声明选用的模型 ID。".into());
     }
     p.config_text = Some(source.into());
-    config::validate(AppId::Dsh, p)
+    let p = config::validate(app, p)?;
+    self::route(app, &p)?;
+    Ok(p)
 }
 
 fn credentials(paths: &Paths) -> Result<Edit> {
@@ -147,7 +179,7 @@ pub fn writer_locks(paths: &Paths) -> Result<Vec<tempfile::TempPath>> {
 pub fn projection(paths: &Paths, mut patch: Edit, p: &Profile) -> Result<Vec<Edit>> {
     let id = format!("api-config-{}", p.id);
     let key = format!("API_CONFIG_{}", p.id.replace('-', "_").to_ascii_uppercase());
-    let mut provider = route(p)?;
+    let mut provider = route(AppId::Dsh, p)?;
     provider["apiKeyEnv"] = json!(key);
     provider["displayName"] = json!(p.name);
     let patch_text = files::text(&patch.before)?;
@@ -241,6 +273,7 @@ fn selected(patch: &str, credentials: &[u8], allow_only_provider: bool) -> Resul
         .or_else(|| route["models"][0]["id"].as_str());
     let source = json!({"provider": route, "apiKey": secret, "model": model}).to_string();
     parse(
+        AppId::Dsh,
         &source,
         Profile {
             name: route["displayName"]
@@ -277,5 +310,16 @@ pub fn active(paths: &Paths, p: &Profile) -> bool {
             false,
         )
     };
-    read().is_ok_and(|current| same_api(&current, p))
+    read().is_ok_and(|current| {
+        if !same_api(&current, p) {
+            return false;
+        }
+        let actual = current
+            .config_text
+            .as_deref()
+            .and_then(|text| files::json(text).ok());
+        route(AppId::Dsh, p).is_ok_and(|expected| {
+            actual.is_some_and(|a| a["provider"]["models"] == expected["models"])
+        })
+    })
 }

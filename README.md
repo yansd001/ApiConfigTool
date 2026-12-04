@@ -1,6 +1,6 @@
 # API Config Tool
 
-管理 **Codex、Claude Code、Claude Desktop 和 DeepSeek Harness** 的 API 配置与余额查询。
+管理 **Codex、Claude Code、Claude Desktop、DeepSeek Harness 和 OpenClaw** 的 API 配置与余额查询。
 
 使用 **Tauri 2 + React + TypeScript + Rust**。在侧栏选择应用后，可通过提供商卡片添加、编辑和启用配置。
 
@@ -15,7 +15,7 @@
 - 每个应用均可新增、编辑、复制、删除、搜索和启用自定义提供商。
 - 基础配置：名称、Base URL、API Key、模型、备注。应用不内置商业提供商。
 - **保存**只更新本地配置库；**启用**才写入应用配置；也可**保存并启用**。
-- Codex、Claude Code 和 Claude Desktop 可切换为官方账号登录。DeepSeek Harness 页面仅提供 API 配置。
+- Codex、Claude Code 和 Claude Desktop 可切换为官方账号登录。DeepSeek Harness 和 OpenClaw 页面提供 API 配置和服务操作。
 - 从本机导入，获取模型列表，编辑 TOML / JSON 源码，浅色 / 深色主题。
 - 添加配置后默认查询 New API 账号余额 / Key 额度；支持自定义余额脚本、测试查询、刷新间隔与关闭查询。
 - 内置多会话终端，支持选择项目文件夹、跳转工作目录，以及进入 Codex / Claude Code 终端。
@@ -61,13 +61,27 @@
 
 ### DeepSeek Harness
 
-进入侧栏的 **DeepSeek Harness** 即可查看安装来源，将鼠标停在状态上可查看实际路径。点击 **安装** 会通过 npm 将官方 `@deepseek-ai/dsh` 包独立安装到 `~/.api-config-tool/deepseek-harness/`。设置 `API_CONFIG_TOOL_HOME` 可以更改工具数据目录。现有 Node.js 版本较低时，工具会一起安装专用的 Node.js 24。已有可用的 `dsh` 命令时，工具可直接使用它。
+进入侧栏的 **DeepSeek Harness** 即可查看本机版本和安装来源，将鼠标停在状态上可查看实际路径。点击 **安装** 会通过 npm 将官方 `@deepseek-ai/dsh` 包独立安装到 `~/.api-config-tool/deepseek-harness/`。设置 `API_CONFIG_TOOL_HOME` 可以更改工具数据目录。现有 Node.js 版本较低时，工具会一起安装专用的 Node.js 24。已有可用的 `dsh` 命令时，工具可直接使用它。
 
 点击 **卸载** 会停止由本工具启动的服务，并移除当前显示的安装。独立安装会一并移除随附的 Node.js，识别出的 npm 全局安装通过 npm 从对应位置卸载。其他来源的外部命令请使用原安装工具卸载。API 配置和会话继续保存在 Harness 用户数据目录中。
 
 添加提供商时填写 Base URL、API Key、接口协议和模型 ID。启用后，新会话默认使用所选模型。工具将提供商写入 `$DSH_HOME/profiles/web/cordis.patch.yml`，并将密钥写入 `$DSH_HOME/.credentials.yaml`。`DSH_HOME` 默认是 `~/.dsh`。
 
 点击 **启动** 后，使用工具栏中的本机地址在默认浏览器中打开 Web 界面。**重启** 和 **停止** 管理由本工具启动的服务，退出本工具也会停止该服务。
+
+### OpenClaw
+
+在侧栏选择 **OpenClaw**，可以查看本机版本，安装、更新、卸载、启动、重启、停止服务，或打开本机控制台。工具优先使用独立安装，其次使用已有的 OpenClaw 命令。独立安装目录是 `~/.api-config-tool/openclaw-cli/`。启动、停止和重启管理本工具启动的网关进程。
+
+**保存并启用**会在 `openclaw.json` 的 `models.providers` 中添加提供商，并将 `agents.defaults.model` 指向所选模型。已有模型白名单会加入所选模型，JSON5 注释和其他提供商配置会保留。
+
+启用配置时，工具使用本机已安装的 OpenClaw 校验即将写入的文件。遇到当前版本已移除的 `meta.lastTouchedAt`、`commands.ownerDisplay` 或 `plugins.installs` 时，工具先备份原文件，再运行官方非交互迁移。如果官方迁移要求 2026.9.5 过渡版本，工具会通过 npm 临时下载该版本。迁移可能按 OpenClaw 的规则更新本机状态库并重新格式化旧配置。迁移后工具重新合并所选提供商，校验通过才启用。仅点“保存”只更新工具自己的配置库。
+
+打开这两个配置页时，工具会自动核对 npm 的 `latest` 版本。版本一致时，顶部显示“最新版”。独立安装或 npm 全局安装有新版时，顶部才会显示 **更新** 按钮。点击后会更新当前安装，并重启原本由本工具运行的服务。其他来源的外部安装请使用原安装工具更新。
+
+### DSH 和 OpenClaw 的模型能力
+
+输入模型 ID 或从列表选择模型后，编辑器会显示图片输入支持情况、上下文窗口和最大输出 token 数。识别优先使用当前服务商模型接口的元数据，缺失字段按完整模型 ID 查询内置的 models.dev 目录。自定义别名缺少元数据时显示“未知”，可在配置源码的对应模型中填写 `input`、`contextWindow` 或 `maxTokens`。手动填写的字段优先。旧 DSH 配置可通过“保存并启用”补齐。
 
 ### 余额查询
 
@@ -123,7 +137,9 @@ GitHub Releases 固定使用 `v1.0`，每次三个平台构建成功后更新同
 | Claude Desktop / Windows | `%LOCALAPPDATA%/Claude/claude_desktop_config.json`、`%LOCALAPPDATA%/Claude-3p/claude_desktop_config.json`、`Claude-3p/configLibrary/` |
 | Claude Desktop / macOS | `~/Library/Application Support/Claude/`、`Claude-3p/` |
 | Claude Desktop / Linux | `$XDG_CONFIG_HOME/Claude/`、`Claude-3p/`，默认 `~/.config/` |
-| 工具配置库 | `~/.api-config-tool/{codex,claude,claude-desktop}.json` |
+| DeepSeek Harness | `~/.dsh/profiles/web/cordis.patch.yml` 和 `~/.dsh/.credentials.yaml`，支持 `DSH_HOME` |
+| OpenClaw | `~/.openclaw/openclaw.json`，支持 `OPENCLAW_CONFIG_PATH` 和 `OPENCLAW_STATE_DIR` |
+| 工具配置库 | `~/.api-config-tool/{codex,claude,claude-desktop,dsh,openclaw}.json` |
 | 修改前备份 | `~/.api-config-tool/backups/<操作 ID>/`，`manifest.json` 记录原路径 |
 
 `API_CONFIG_TOOL_HOME` 可自定义工具配置库目录。旧版 `apiconfig_state.json` / `apiconfig_claude_state.json` 在对应新版配置库尚不存在时读取，首次保存后写入新版配置库；旧版文件不改动。

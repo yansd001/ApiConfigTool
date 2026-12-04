@@ -7,6 +7,8 @@ mod download;
 mod dsh;
 mod dsh_config;
 mod files;
+mod models;
+mod openclaw_config;
 mod recharge;
 pub mod skills;
 mod store;
@@ -24,17 +26,21 @@ fn list_profiles(paths: State<Paths>, app: AppId) -> Result<Snapshot> {
     paths.list(app)
 }
 #[tauri::command]
-fn save_profile(
-    paths: State<Paths>,
+async fn save_profile(
+    paths: State<'_, Paths>,
     app: AppId,
     profile: Profile,
     activate: bool,
 ) -> Result<Snapshot> {
-    paths.save(app, profile, activate)
+    let paths = paths.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || paths.save(app, profile, activate))
+        .await.map_err(|_| "保存配置的任务中断。")?
 }
 #[tauri::command]
-fn activate_profile(paths: State<Paths>, app: AppId, id: String) -> Result<Snapshot> {
-    paths.activate(app, &id)
+async fn activate_profile(paths: State<'_, Paths>, app: AppId, id: String) -> Result<Snapshot> {
+    let paths = paths.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || paths.activate(app, &id))
+        .await.map_err(|_| "启用配置的任务中断。")?
 }
 #[tauri::command]
 fn switch_to_account(paths: State<Paths>, app: AppId) -> Result<Snapshot> {
@@ -51,8 +57,8 @@ fn import_profile(paths: State<Paths>, app: AppId) -> Result<Snapshot> {
 #[tauri::command]
 fn preview_config(paths: State<Paths>, app: AppId, profile: Profile) -> Result<String> {
     let p = config::validate(app, profile)?;
-    if app == AppId::Dsh {
-        return dsh_config::preview(&p);
+    if matches!(app, AppId::Dsh | AppId::OpenClaw) {
+        return dsh_config::preview(app, &p);
     }
     let edits = config::projection(&paths, app, &p)?;
     String::from_utf8(edits[0].after.clone()).map_err(|_| "配置编码无效。".into())
@@ -119,12 +125,13 @@ async fn fetch_models(
     base_url: String,
     api_key: String,
     protocol: Option<dsh_config::Protocol>,
-) -> Result<Vec<String>> {
+) -> Result<Vec<models::ModelInfo>> {
     let base_url = config::validate_url(&base_url)?;
     if api_key.trim().is_empty() || api_key.chars().any(char::is_control) {
         return Err("请填写有效的 API Key。".into());
     }
-    let gemini = app == AppId::Dsh && protocol == Some(dsh_config::Protocol::GoogleGenerativeAi);
+    let gemini = matches!(app, AppId::Dsh | AppId::OpenClaw)
+        && protocol == Some(dsh_config::Protocol::GoogleGenerativeAi);
     let base = if url::Url::parse(&base_url)
         .unwrap()
         .path()
@@ -147,7 +154,8 @@ async fn fetch_models(
         request = request.bearer_auth(&api_key);
     }
     if matches!(app, AppId::Claude | AppId::Desktop)
-        || (app == AppId::Dsh && protocol == Some(dsh_config::Protocol::AnthropicMessages))
+        || (matches!(app, AppId::Dsh | AppId::OpenClaw)
+            && protocol == Some(dsh_config::Protocol::AnthropicMessages))
     {
         request = request
             .header("x-api-key", &api_key)
@@ -172,31 +180,7 @@ async fn fetch_models(
     }
     let value: serde_json::Value =
         serde_json::from_slice(&bytes).map_err(|_| "模型接口没有返回有效的 JSON。")?;
-    let rows = value
-        .get("data")
-        .or_else(|| value.get("models"))
-        .and_then(|v| v.as_array())
-        .ok_or("模型响应中缺少 data 列表。")?;
-    let mut models: Vec<String> = rows
-        .iter()
-        .filter_map(|r| {
-            r.get("id").or_else(|| r.get("name"))?.as_str().map(|id| {
-                if gemini {
-                    id.strip_prefix("models/").unwrap_or(id)
-                } else {
-                    id
-                }
-                .to_owned()
-            })
-        })
-        .filter(|id| app != AppId::Desktop || config::desktop_model(id))
-        .collect();
-    models.sort();
-    models.dedup();
-    if models.is_empty() {
-        return Err("接口未返回适用于当前应用的模型，请手动填写。".into());
-    }
-    Ok(models)
+    models::from_response(app, gemini, &value)
 }
 
 pub fn run() {
@@ -224,6 +208,7 @@ pub fn run() {
             clients::running_clients,
             clients::launch_client,
             dsh::harness_status,
+            dsh::update::harness_check_version,
             dsh::harness_control,
             list_profiles,
             save_profile,
@@ -234,6 +219,7 @@ pub fn run() {
             preview_config,
             parse_config,
             fetch_models,
+            models::inspect_model,
             fetch_balance,
             fetch_topup_info,
             create_topup,

@@ -14,6 +14,7 @@ const clients: Record<AppId, DesktopClient[]> = {
   claude: ["vscode"],
   "claude-desktop": ["claude"],
   dsh: [],
+  openclaw: [],
 };
 const names = { vscode: "VSCode", chatgpt: "ChatGPT", claude: "Claude" };
 
