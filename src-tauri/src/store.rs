@@ -1,5 +1,5 @@
 use crate::{
-    account, config,
+    account, codex_sessions, config,
     files::{self, Edit, Result},
 };
 use serde::{Deserialize, Serialize};
@@ -87,12 +87,16 @@ pub struct Snapshot {
     pub config_path: String,
     pub store_path: String,
     pub warning: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_sync: Option<codex_sessions::Report>,
 }
 
 #[derive(Clone)]
 pub struct Paths {
     pub state: PathBuf,
     pub codex: PathBuf,
+    pub codex_sqlite_home: PathBuf,
+    sync_on_activation: bool,
     pub claude: PathBuf,
     pub dsh: PathBuf,
     pub openclaw_config: PathBuf,
@@ -144,9 +148,18 @@ impl Paths {
             exact
         };
         let openclaw_state = override_path("OPENCLAW_STATE_DIR", user_dir.join(".openclaw"));
+        let codex = override_path("CODEX_HOME", user_dir.join(".codex"));
+        let codex_sqlite_home = std::env::var("CODEX_SQLITE_HOME")
+            .ok()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| codex.clone());
         Ok(Self {
             state: override_path("API_CONFIG_TOOL_HOME", user_dir.join(".api-config-tool")),
-            codex: override_path("CODEX_HOME", user_dir.join(".codex")),
+            codex,
+            codex_sqlite_home,
+            sync_on_activation: true,
             claude: override_path("CLAUDE_CONFIG_DIR", user_dir.join(".claude")),
             dsh: override_path("DSH_HOME", user_dir.join(".dsh")),
             openclaw_config: override_path("OPENCLAW_CONFIG_PATH", openclaw_state.join("openclaw.json")),
@@ -154,6 +167,12 @@ impl Paths {
             desktop: desktop_dir("Claude"),
             desktop_threep: desktop_dir("Claude-3p"),
         })
+    }
+    pub fn for_activation(&self, sync_sessions: Option<bool>) -> Self {
+        Self {
+            sync_on_activation: sync_sessions.unwrap_or(self.sync_on_activation),
+            ..self.clone()
+        }
     }
     pub fn config(&self, app: AppId) -> PathBuf {
         match app {
@@ -252,7 +271,23 @@ impl Paths {
             config_path: self.config(app).display().to_string(),
             store_path: self.store(app).display().to_string(),
             warning,
+            session_sync: None,
         })
+    }
+    pub fn sync_codex_sessions(&self) -> Result<Snapshot> {
+        let _guard = files::lock(&self.state)?;
+        let mut snapshot = self.snapshot(AppId::Codex)?;
+        codex_sessions::sync(self, &mut snapshot);
+        Ok(snapshot)
+    }
+    fn commit_profile(&self, app: AppId, edits: &[Edit], activate: bool) -> Result<Snapshot> {
+        files::commit(edits, &self.state.join("backups"))?;
+        let mut snapshot = self.snapshot(app)?;
+        // A locked session database must not prevent saving a valid configuration.
+        if app == AppId::Codex && activate && self.sync_on_activation {
+            codex_sessions::sync(self, &mut snapshot);
+        }
+        Ok(snapshot)
     }
     pub fn switch_to_account(&self, app: AppId) -> Result<Snapshot> {
         let _guard = files::lock(&self.state)?;
@@ -260,8 +295,7 @@ impl Paths {
         let mut edits = account::projection(self, app)?;
         store.active_id = None;
         edits.push(self.store_edit(app, &store)?);
-        files::commit(&edits, &self.state.join("backups"))?;
-        self.snapshot(app)
+        self.commit_profile(app, &edits, true)
     }
     pub fn save(&self, app: AppId, profile: Profile, activate: bool) -> Result<Snapshot> {
         let _guard = files::lock(&self.state)?;
@@ -297,8 +331,7 @@ impl Paths {
             store.active_id = Some(profile.id.clone());
         }
         edits.push(self.store_edit(app, &store)?);
-        files::commit(&edits, &self.state.join("backups"))?;
-        self.snapshot(app)
+        self.commit_profile(app, &edits, activate)
     }
     pub fn activate(&self, app: AppId, id: &str) -> Result<Snapshot> {
         let _guard = files::lock(&self.state)?;
@@ -320,8 +353,7 @@ impl Paths {
         let mut edits = self.activation_edits(app, &p)?;
         store.active_id = Some(id.into());
         edits.push(self.store_edit(app, &store)?);
-        files::commit(&edits, &self.state.join("backups"))?;
-        self.snapshot(app)
+        self.commit_profile(app, &edits, true)
     }
     fn activation_edits(&self, app: AppId, profile: &Profile) -> Result<Vec<Edit>> {
         if app == AppId::OpenClaw {
@@ -433,6 +465,8 @@ impl Paths {
         Self {
             state: root.join("store"),
             codex: root.join("codex"),
+            codex_sqlite_home: root.join("codex"),
+            sync_on_activation: true,
             claude: root.join("claude"),
             dsh: root.join("dsh"),
             openclaw_state: root.join("openclaw"),

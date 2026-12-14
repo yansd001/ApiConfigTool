@@ -64,6 +64,12 @@ async function mockDesktop(
           warning: null,
         }),
       );
+    const afterActivation = (app: string, syncSessions: boolean) => ({
+      ...snapshot(app),
+      ...(syncSessions
+        ? ((window as any).syncResult ?? { sessionSync: { updated: 3, skipped: 0 } })
+        : {}),
+    });
     Object.defineProperty(window, "isTauri", { value: true });
     (window as any).testCalls = calls;
     const runningClients = new Set(["vscode"]);
@@ -134,6 +140,7 @@ async function mockDesktop(
           return;
         }
         if (command === "list_profiles") return snapshot(app);
+        if (command === "sync_codex_sessions") return afterActivation("codex", true);
         if (command === "fetch_balance") {
           if ((window as any).failBalance)
             return {
@@ -223,19 +230,19 @@ async function mockDesktop(
             active[app] = p.id;
             accountMode[app] = false;
           }
-          return snapshot(app);
+          return afterActivation(app, args.syncSessions);
         }
         if (command === "activate_profile") {
           active[app] = args.id;
           accountMode[app] = false;
-          return snapshot(app);
+          return afterActivation(app, args.syncSessions);
         }
         if (command === "switch_to_account") {
           if ((window as any).failAccountSwitch)
             throw "配置文件写入失败，已恢复原配置。";
           active[app] = null;
           accountMode[app] = true;
-          return snapshot(app);
+          return afterActivation(app, args.syncSessions);
         }
         if (command === "delete_profile") {
           profiles[app] = profiles[app].filter((p) => p.id !== args.id);
@@ -393,12 +400,96 @@ test.beforeEach(async ({ page }, testInfo) => {
   );
 });
 
+test("Codex syncs on activation only and remembers the preference across editors and restarts", async ({ page }) => {
+  const checkbox = page.getByRole("checkbox", { name: "启用时同步所有本地会话" });
+  const syncNow = page.getByRole("button", { name: "同步会话", exact: true });
+  const status = page.locator(".toast");
+  const edit = page.getByRole("button", { name: "编辑 日常开发" });
+  const calls = () => page.evaluate(() => (window as any).testCalls
+    .filter((c: any) => ["save_profile", "activate_profile", "switch_to_account"].includes(c.command))
+    .map((c: any) => [c.command, c.args.syncSessions]));
+  await expect(checkbox).toBeChecked();
+  await expect(checkbox).toHaveAccessibleDescription(/重启 Codex.*历史上下文可能发送给新提供商/);
+  await expect(syncNow).toBeEnabled();
+  await edit.click();
+  await expect(page.getByRole("dialog").getByRole("checkbox")).toBeChecked();
+  await page.getByRole("button", { name: "保存", exact: true }).click();
+  await expect(status).not.toContainText("会话");
+  await edit.click();
+  await page.getByLabel("模型名称").fill("new-model");
+  await page.getByRole("button", { name: "保存并启用" }).click();
+  await expect(status).toContainText(/重启 Codex.*已更新 3 个本地会话/);
+  await page.getByRole("button", { name: "切换到账号登录" }).click();
+  await expect(syncNow).toBeEnabled();
+  await page.getByRole("article", { name: "备用服务" }).getByRole("button", { name: "启用", exact: true }).click();
+  expect(await calls()).toEqual([
+    ["save_profile", false],
+    ["save_profile", true],
+    ["switch_to_account", true],
+    ["activate_profile", true],
+  ]);
+
+  await checkbox.uncheck();
+  await page.reload();
+  await expect(checkbox).not.toBeChecked();
+  await edit.click();
+  await expect(page.getByRole("dialog").getByRole("checkbox")).not.toBeChecked();
+  await page.getByRole("button", { name: "保存并启用" }).click();
+  await expect(status).not.toContainText("本地会话");
+  await page.getByRole("button", { name: "切换到账号登录" }).click();
+  await syncNow.click();
+  await expect(status).toContainText("已更新 3 个本地会话");
+  await page.getByRole("article", { name: "日常开发" }).getByRole("button", { name: "启用", exact: true }).click();
+  expect(await calls()).toEqual([
+    ["save_profile", false],
+    ["switch_to_account", false],
+    ["activate_profile", false],
+  ]);
+});
+
+test("Codex sync warnings survive refresh and can be retried without reapplying a profile", async ({ page }) => {
+  const syncNow = page.getByRole("button", { name: "同步会话", exact: true });
+  const alert = page.getByRole("alert");
+  const status = page.locator(".toast");
+  await page.evaluate(() => {
+    (window as any).syncResult = { warning: "会话库正在使用，请退出 Codex 后重试。" };
+  });
+  await page.getByRole("article", { name: "备用服务" }).getByRole("button", { name: "启用", exact: true }).click();
+  await expect(status).toContainText(/已启用.*会话同步未完成/);
+  await expect(page.getByRole("article", { name: "备用服务" }).getByRole("button", { name: "已启用" })).toBeDisabled();
+  await page.getByRole("button", { name: "刷新配置" }).click();
+  await expect(alert).toContainText("会话库正在使用");
+  await page.evaluate(() => {
+    (window as any).syncResult = {
+      sessionSync: { updated: 2, skipped: 1 },
+      warning: "部分会话未同步",
+    };
+  });
+  await syncNow.click();
+  await expect(status).toContainText("已更新 2 个会话，跳过 1 个");
+  await expect(alert).toContainText("部分会话未同步");
+  await page.evaluate(() => {
+    (window as any).syncResult = { sessionSync: { updated: 0, skipped: 0 } };
+  });
+  await syncNow.click();
+  await expect(alert).toHaveCount(0);
+  await expect(status).toContainText(/本地会话无需更新.*重启 Codex/);
+  expect(await page.evaluate(() => (window as any).testCalls
+    .map((c: any) => c.command)
+    .filter((command: string) => ["save_profile", "activate_profile", "sync_codex_sessions"].includes(command))))
+    .toEqual(["activate_profile", "sync_codex_sessions", "sync_codex_sessions"]);
+  await page.getByRole("button", { name: "删除 备用服务" }).click();
+  await page.getByRole("button", { name: "删除配置", exact: true }).click();
+  await expect(syncNow).toBeDisabled();
+});
+
 test("account login and API configurations switch independently for all three apps", async ({
   page,
 }) => {
   for (const name of ["Codex", "Claude Code", "Claude Desktop"]) {
     await page.getByRole("button", { name, exact: true }).click();
     if (name !== "Codex") {
+      await expect(page.getByRole("region", { name: "Codex 会话同步" })).toHaveCount(0);
       await page.getByRole("button", { name: "从本机导入" }).click();
       await page
         .getByRole("article", { name: "本机配置" })
@@ -426,6 +517,9 @@ test("account login and API configurations switch independently for all three ap
       page.getByRole("article").getByText("当前使用", { exact: true }),
     ).toHaveCount(1);
   }
+  expect(await page.evaluate(() => (window as any).testCalls.some(
+    (call: any) => call.args?.app !== "codex" && call.args?.syncSessions,
+  ))).toBe(false);
 });
 
 test("failed account switch keeps the previous active provider", async ({

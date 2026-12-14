@@ -13,6 +13,7 @@ Set-Content -LiteralPath (Join-Path $fixtureRoot 'runtime.txt') -Value $runtimeP
 $appProcess = Start-Process -FilePath $Executable -WindowStyle Hidden -PassThru -RedirectStandardOutput (Join-Path $fixtureRoot 'native.stdout.log') -RedirectStandardError (Join-Path $fixtureRoot 'native.stderr.log') -Environment @{
     API_CONFIG_TOOL_HOME = Join-Path $fixtureRoot 'store'
     CODEX_HOME = Join-Path $fixtureRoot 'codex'
+    CODEX_SQLITE_HOME = Join-Path $fixtureRoot 'codex'
     CLAUDE_CONFIG_DIR = Join-Path $fixtureRoot 'claude'
     DSH_HOME = Join-Path $fixtureRoot 'dsh'
     OPENCLAW_STATE_DIR = Join-Path $fixtureRoot 'openclaw'

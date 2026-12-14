@@ -50,6 +50,7 @@ import {
   DialogTitle,
 } from "./components/ui/dialog";
 import { ProviderEditor } from "./components/ProviderEditor";
+import { CodexSessionSyncOption } from "./components/CodexSessionSyncOption";
 import { ConfirmDialog } from "./components/ConfirmDialog";
 import { BalanceDisplay } from "./components/BalanceDisplay";
 import { SkillsPage } from "./components/SkillsPage";
@@ -62,6 +63,22 @@ const TerminalPage = lazy(() =>
 );
 
 const projectUrl = "https://github.com/yansd001/ApiConfigTool";
+const syncPreference = "codex-sync-sessions";
+
+function activationMessage(app: AppId, action: string) {
+  if (isServiceApp(app)) return `${action}，新会话将使用此模型。`;
+  if (app === "codex") return `${action}，请重启 Codex。`;
+  return `${action}，请重启 ${appNames[app]} 会话。`;
+}
+
+function sessionSummary(result: Snapshot["sessionSync"]) {
+  if (!result) return "会话同步未完成。";
+  if (result.skipped)
+    return `已更新 ${result.updated} 个会话，跳过 ${result.skipped} 个。`;
+  return result.updated
+    ? `已更新 ${result.updated} 个本地会话。`
+    : "本地会话无需更新。";
+}
 
 export default function App() {
   const [app, setApp] = useState<AppId>(() => {
@@ -82,6 +99,16 @@ export default function App() {
   const [deleting, setDeleting] = useState<Profile | null>(null);
   const [error, setError] = useState("");
   const [clientError, setClientError] = useState("");
+  const [autoSync, setAutoSync] = useState(
+    () => localStorage.getItem(syncPreference) !== "false",
+  );
+  const syncSessions = app === "codex" ? autoSync : undefined;
+  const [syncWarning, setSyncWarning] = useState<string | null>(null);
+  const syncAlert = useRef<HTMLDivElement>(null);
+  const changeAutoSync = (enabled: boolean) => {
+    setAutoSync(enabled);
+    localStorage.setItem(syncPreference, String(enabled));
+  };
   const [toast, setToast] = useState("");
   const [about, setAbout] = useState(false);
   const [projectLinkError, setProjectLinkError] = useState("");
@@ -118,6 +145,9 @@ export default function App() {
     const timeout = setTimeout(() => setToast(""), 5500);
     return () => clearTimeout(timeout);
   }, [toast]);
+  useEffect(() => {
+    if (syncWarning) syncAlert.current?.scrollIntoView({ block: "nearest" });
+  }, [syncWarning]);
   const refresh = useCallback(
     async (silent = false) => {
       const current = ++generation.current;
@@ -189,14 +219,27 @@ export default function App() {
       window.removeEventListener("beforeunload", beforeUnload);
     };
   }, []);
-  async function operate(action: () => Promise<Snapshot>, message: string) {
+  function showResult(next: Snapshot, message: string, syncRequested?: boolean) {
+    setError("");
+    if (syncRequested !== undefined) {
+      // A focus refresh reloads the profile list, but cannot repeat a sync warning.
+      setSyncWarning(syncRequested ? next.warning : null);
+    }
+    setSnapshot(syncRequested ? { ...next, warning: null } : next);
+    const summary = syncRequested ? sessionSummary(next.sessionSync) : "";
+    setToast(message ? message + summary : summary + "请重启 Codex。");
+  }
+  async function operate(
+    action: () => Promise<Snapshot>,
+    message: string,
+    syncRequested?: boolean,
+  ) {
     mutation.current = true;
     setBusy(true);
     setError("");
     generation.current++;
     try {
-      setSnapshot(await action());
-      setToast(message);
+      showResult(await action(), message, syncRequested);
       setDeleting(null);
     } catch (e) {
       setError(errorText(e));
@@ -294,8 +337,9 @@ export default function App() {
                 }
                 onClick={() =>
                   void operate(
-                    () => api.account(app),
-                    `已切换为账号登录，请重启 ${appNames[app]}；未登录时请在应用内完成登录。`,
+                    () => api.account(app, syncSessions),
+                    `已切换为账号登录，请重启 ${appNames[app]}。未登录时请在应用内完成登录。`,
+                    syncSessions,
                   )
                 }
               >
@@ -309,6 +353,39 @@ export default function App() {
                 )}
               </Button>
             </section>}
+            {syncSessions !== undefined && (
+              <section className="mb-5" aria-label="Codex 会话同步">
+                <div className="flex items-center justify-between gap-4">
+                  <CodexSessionSyncOption
+                    checked={syncSessions}
+                    disabled={busy || !desktop}
+                    onChange={changeAutoSync}
+                  />
+                  <Button
+                    variant="neutral"
+                    size="compact"
+                    title="按当前配置同步所有本地会话，不改写配置"
+                    disabled={busy || loading || !desktop || (!active && !snapshot?.accountMode)}
+                    onClick={() => void operate(api.syncCodexSessions, "", true)}
+                  >
+                    <RefreshCw size={14} />
+                    同步会话
+                  </Button>
+                </div>
+                {syncWarning && (
+                  <div ref={syncAlert} className="error-message mt-3 flex items-center justify-between gap-3" role="alert">
+                    {syncWarning}
+                    <Button
+                      variant="quiet"
+                      size="compact"
+                      onClick={() => setSyncWarning(null)}
+                    >
+                      关闭
+                    </Button>
+                  </div>
+                )}
+              </section>
+            )}
             <div className="list-toolbar">
               <div className="search-input">
                 <Search size={16} />
@@ -424,8 +501,9 @@ export default function App() {
                         }
                         onClick={() =>
                           void operate(
-                            () => api.activate(app, profile.id),
-                            isServiceApp(app) ? `已启用「${profile.name}」，新会话将使用此模型。` : `已启用「${profile.name}」，请重启 ${appNames[app]} 会话。`,
+                            () => api.activate(app, profile.id, syncSessions),
+                            activationMessage(app, `已启用「${profile.name}」`),
+                            syncSessions,
                           )
                         }
                       >
@@ -574,6 +652,8 @@ export default function App() {
       {editor && (
         <ProviderEditor
           app={app}
+          syncSessions={syncSessions}
+          onSyncChange={changeAutoSync}
           initial={editor}
           initialTab={editorTab}
           onDirty={onDirty}
@@ -584,14 +664,15 @@ export default function App() {
           }}
           onSaved={(next, activated) => {
             generation.current++;
-            setSnapshot(next);
             setEditor(null);
             setEditorTab("basic");
             dirty.current = false;
-            setToast(
+            showResult(
+              next,
               activated
-                ? isServiceApp(app) ? "已保存并启用，新会话将使用此模型。" : `已保存并启用，请重启 ${appNames[app]} 会话。`
+                ? activationMessage(app, "已保存并启用")
                 : "配置已保存，可在列表中启用。",
+              activated ? syncSessions : undefined,
             );
           }}
         />

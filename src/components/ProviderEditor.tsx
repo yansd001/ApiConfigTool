@@ -31,6 +31,7 @@ import {
 import { AppGlyph } from "./shell/AppGlyph";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { BalanceSettings } from "./BalanceSettings";
+import { CodexSessionSyncOption } from "./CodexSessionSyncOption";
 
 function modelInfoFor(profile: Profile, rows: ModelInfo[]) {
   const id = profile.model.trim();
@@ -48,6 +49,8 @@ function modelInfoFor(profile: Profile, rows: ModelInfo[]) {
 
 export function ProviderEditor({
   app,
+  syncSessions,
+  onSyncChange,
   initial,
   onClose,
   onSaved,
@@ -56,6 +59,8 @@ export function ProviderEditor({
   initialTab = "basic",
 }: {
   app: AppId;
+  syncSessions?: boolean;
+  onSyncChange: (enabled: boolean) => void;
   initial: Profile;
   onClose: () => void;
   onSaved: (value: Snapshot, activated: boolean) => void;
@@ -226,7 +231,7 @@ export function ProviderEditor({
       if (profile.configText !== null && (!editedSource || service)) {
         profile = { ...profile, configText: await api.preview(app, profile) };
       }
-      const snapshot = await api.save(app, profile, activate);
+      const snapshot = await api.save(app, profile, activate, syncSessions);
       onSaved(snapshot, activate);
     } catch (e) {
       setError(errorText(e));
@@ -589,7 +594,16 @@ export function ProviderEditor({
             )}
           </div>
           <div className="editor-footer">
-            <span className="text-caption text-fg-3">保存后可随时切换</span>
+            {syncSessions !== undefined ? (
+              <CodexSessionSyncOption
+                compact
+                checked={syncSessions}
+                disabled={busy || !desktop}
+                onChange={onSyncChange}
+              />
+            ) : (
+              <span className="text-caption text-fg-3">保存后可随时切换</span>
+            )}
             <div className="flex items-center gap-2">
               <Button
                 type="button"

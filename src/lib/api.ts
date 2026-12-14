@@ -153,6 +153,7 @@ export interface Snapshot {
   configPath: string;
   storePath: string;
   warning: string | null;
+  sessionSync?: { updated: number; skipped: number };
 }
 export const emptyProfile = (): Profile => ({
   id: "",
@@ -203,11 +204,16 @@ export const api = {
           storePath: "",
           warning: null,
         }),
-  save: (app: AppId, profile: Profile, activate: boolean) =>
-    invoke<Snapshot>("save_profile", { app, profile, activate }),
-  activate: (app: AppId, id: string) =>
-    invoke<Snapshot>("activate_profile", { app, id }),
-  account: (app: AppId) => invoke<Snapshot>("switch_to_account", { app }),
+  save: (app: AppId, profile: Profile, activate: boolean, syncSessions?: boolean) =>
+    invoke<Snapshot>("save_profile", {
+      app, profile, activate,
+      syncSessions: app === "codex" ? activate && syncSessions : undefined,
+    }),
+  activate: (app: AppId, id: string, syncSessions?: boolean) =>
+    invoke<Snapshot>("activate_profile", { app, id, syncSessions }),
+  account: (app: AppId, syncSessions?: boolean) =>
+    invoke<Snapshot>("switch_to_account", { app, syncSessions }),
+  syncCodexSessions: () => invoke<Snapshot>("sync_codex_sessions"),
   delete: (app: AppId, id: string) =>
     invoke<Snapshot>("delete_profile", { app, id }),
   import: (app: AppId) => invoke<Snapshot>("import_profile", { app }),

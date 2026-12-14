@@ -2,6 +2,7 @@ mod account;
 mod balance;
 mod balance_script;
 mod clients;
+mod codex_sessions;
 mod config;
 mod download;
 mod dsh;
@@ -31,20 +32,38 @@ async fn save_profile(
     app: AppId,
     profile: Profile,
     activate: bool,
+    sync_sessions: Option<bool>,
 ) -> Result<Snapshot> {
-    let paths = paths.inner().clone();
+    let paths = paths.for_activation(sync_sessions);
     tauri::async_runtime::spawn_blocking(move || paths.save(app, profile, activate))
         .await.map_err(|_| "保存配置的任务中断。")?
 }
 #[tauri::command]
-async fn activate_profile(paths: State<'_, Paths>, app: AppId, id: String) -> Result<Snapshot> {
-    let paths = paths.inner().clone();
+async fn activate_profile(
+    paths: State<'_, Paths>,
+    app: AppId,
+    id: String,
+    sync_sessions: Option<bool>,
+) -> Result<Snapshot> {
+    let paths = paths.for_activation(sync_sessions);
     tauri::async_runtime::spawn_blocking(move || paths.activate(app, &id))
         .await.map_err(|_| "启用配置的任务中断。")?
 }
 #[tauri::command]
-fn switch_to_account(paths: State<Paths>, app: AppId) -> Result<Snapshot> {
-    paths.switch_to_account(app)
+async fn switch_to_account(
+    paths: State<'_, Paths>,
+    app: AppId,
+    sync_sessions: Option<bool>,
+) -> Result<Snapshot> {
+    let paths = paths.for_activation(sync_sessions);
+    tauri::async_runtime::spawn_blocking(move || paths.switch_to_account(app))
+        .await.map_err(|_| "切换账号登录的任务中断。")?
+}
+#[tauri::command]
+async fn sync_codex_sessions(paths: State<'_, Paths>) -> Result<Snapshot> {
+    let paths = paths.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || paths.sync_codex_sessions())
+        .await.map_err(|_| "同步 Codex 会话的任务中断。")?
 }
 #[tauri::command]
 fn delete_profile(paths: State<Paths>, app: AppId, id: String) -> Result<Snapshot> {
@@ -214,6 +233,7 @@ pub fn run() {
             save_profile,
             activate_profile,
             switch_to_account,
+            sync_codex_sessions,
             delete_profile,
             import_profile,
             preview_config,

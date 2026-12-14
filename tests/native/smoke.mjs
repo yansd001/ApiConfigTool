@@ -14,6 +14,7 @@ import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import { createServer } from "node:net";
 import { createServer as createHttpServer } from "node:http";
+import { DatabaseSync } from "node:sqlite";
 
 if (process.platform !== "win32")
   throw new Error("This smoke check targets Windows WebView2.");
@@ -71,6 +72,13 @@ const authFixture = JSON.stringify({
   },
 });
 await writeFile(join(root, "codex", "auth.json"), authFixture);
+const sessions = new DatabaseSync(join(root, "codex", "state_5.sqlite"));
+sessions.exec(`
+  CREATE TABLE threads (id TEXT PRIMARY KEY, model_provider TEXT, model TEXT,
+    reasoning_effort TEXT, rollout_path TEXT, history_mode TEXT, archived INTEGER);
+  INSERT INTO threads VALUES ('existing', 'old', 'old-model', 'low', 'sessions/a.jsonl', 'paginated', 1);
+`);
+const existingSession = () => sessions.prepare("SELECT * FROM threads WHERE id='existing'").get();
 const claudeCredential = JSON.stringify({
   claudeAiOauth: { accessToken: "smoke-claude-login" },
 });
@@ -204,6 +212,9 @@ try {
   const codexPath = join(root, "codex", "config.toml");
   const codex = await readFile(codexPath, "utf8");
   expect(codex).toContain('experimental_bearer_token = "smoke-only-key"');
+  expect(existingSession()).toMatchObject({
+    model_provider: "custom", model: "gpt-example", reasoning_effort: null, archived: 1,
+  });
   await page.getByRole("button", { name: "从本机导入" }).click();
   await expect(page.getByText("已从本机配置导入。")).toBeVisible();
   const updated = `model_reasoning_effort = "high"\n${codex}`;
@@ -215,6 +226,8 @@ try {
       .getByRole("button", { name: "已启用", exact: true }),
   ).toBeDisabled();
   await expect(page.getByText("当前使用", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "同步会话", exact: true }).click();
+  await expect.poll(() => existingSession().reasoning_effort).toBe("high");
   expect(await readFile(codexPath, "utf8")).toBe(updated);
   await page.getByRole("button", { name: "Claude Code", exact: true }).click();
   await expect(page.locator(".config-footer")).toContainText(
@@ -284,6 +297,9 @@ try {
         .profiles,
     ).toHaveLength(1);
     if (app === "codex") {
+      expect(existingSession()).toMatchObject({
+        model_provider: "openai", model: null, archived: 1,
+      });
       expect(await readFile(join(root, "codex", "auth.json"), "utf8")).toBe(
         authFixture,
       );
@@ -388,6 +404,7 @@ try {
   }
   throw error;
 } finally {
+  sessions.close();
   balanceServer.closeAllConnections();
   balanceServer.close();
   await browser?.close().catch(() => {});
