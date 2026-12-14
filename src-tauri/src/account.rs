@@ -8,7 +8,7 @@ use crate::{
 use serde_json::{json, Value};
 use toml_edit::{value, Item, TableLike};
 
-const CODEX_CONNECTION_FIELDS: &[&str] = &[
+pub(crate) const CODEX_CONNECTION_FIELDS: &[&str] = &[
     "model_provider",
     "openai_base_url",
     "base_url",

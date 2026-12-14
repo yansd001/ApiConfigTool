@@ -201,8 +201,21 @@ try {
   );
   await page.getByRole("button", { name: "启用", exact: true }).click();
   await expect(page.getByText("当前使用", { exact: true })).toBeVisible();
-  const codex = await readFile(join(root, "codex", "config.toml"), "utf8");
+  const codexPath = join(root, "codex", "config.toml");
+  const codex = await readFile(codexPath, "utf8");
   expect(codex).toContain('experimental_bearer_token = "smoke-only-key"');
+  await page.getByRole("button", { name: "从本机导入" }).click();
+  await expect(page.getByText("已从本机配置导入。")).toBeVisible();
+  const updated = `model_reasoning_effort = "high"\n${codex}`;
+  await writeFile(codexPath, updated);
+  await page.reload();
+  await expect(
+    page
+      .getByRole("article", { name: "原生配置测试" })
+      .getByRole("button", { name: "已启用", exact: true }),
+  ).toBeDisabled();
+  await expect(page.getByText("当前使用", { exact: true })).toBeVisible();
+  expect(await readFile(codexPath, "utf8")).toBe(updated);
   await page.getByRole("button", { name: "Claude Code", exact: true }).click();
   await expect(page.locator(".config-footer")).toContainText(
     join(root, "claude"),

@@ -445,6 +445,19 @@ pub fn projection(paths: &Paths, app: AppId, p: &Profile) -> Result<Vec<Edit>> {
     }
 }
 
+// Imported profiles include a full config.toml. Codex updates preferences and
+// project settings independently of the active model and provider.
+fn codex_connection(source: &str, profile: &Profile) -> Option<Value> {
+    let mut doc = toml(source.trim_start_matches('\u{feff}')).ok()?;
+    check_codex_profile(&doc, profile).ok()?;
+    let id = doc.get("model_provider")?.as_str()?;
+    let provider = doc.get("model_providers")?.get(id)?.clone();
+    doc.as_table_mut()
+        .retain(|key, _| key == "model" || crate::account::CODEX_CONNECTION_FIELDS.contains(&key));
+    doc["provider"] = provider;
+    toml_edit::de::from_document(doc).ok()
+}
+
 pub fn active(paths: &Paths, app: AppId, profile: &Profile) -> bool {
     if app == AppId::OpenClaw {
         return crate::openclaw_config::active(paths, profile);
@@ -456,23 +469,17 @@ pub fn active(paths: &Paths, app: AppId, profile: &Profile) -> bool {
         return false;
     };
     expected.iter().all(|edit| {
-        let Some(before) = &edit.before else {
+        let parse = |bytes: &[u8]| {
+            let text = std::str::from_utf8(bytes).ok()?;
+            if edit.path.extension().is_some_and(|x| x == "toml") {
+                codex_connection(text, profile)
+            } else {
+                files::json(text).ok()
+            }
+        };
+        let Some(before) = edit.before.as_deref().and_then(parse) else {
             return false;
         };
-        if edit.path.extension().is_some_and(|x| x == "toml") {
-            let parse = |bytes: &[u8]| {
-                std::str::from_utf8(bytes)
-                    .ok()
-                    .and_then(|s| toml_edit::de::from_str::<Value>(s).ok())
-            };
-            parse(before).is_some() && parse(before) == parse(&edit.after)
-        } else {
-            let parse = |bytes: &[u8]| {
-                std::str::from_utf8(bytes)
-                    .ok()
-                    .and_then(|s| files::json(s).ok())
-            };
-            parse(before).is_some() && parse(before) == parse(&edit.after)
-        }
+        parse(&edit.after) == Some(before)
     })
 }

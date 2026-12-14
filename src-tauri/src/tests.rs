@@ -395,6 +395,53 @@ fn save_does_not_activate_and_delete_keeps_live_config() {
     paths.delete(AppId::Claude, id).unwrap();
     assert_eq!(fs::read(paths.config(AppId::Claude)).unwrap(), before);
 }
+
+#[test]
+fn codex_reopen_keeps_imported_provider_active_after_preference_changes() {
+    let (dir, paths) = fixture();
+    let app = AppId::Codex;
+    let path = paths.config(app);
+    write(&path, "model_reasoning_effort = 'medium'\n");
+    paths.save(app, profile(), true).unwrap();
+    let imported = paths.import(app).unwrap().profiles.remove(0);
+    paths.activate(app, &imported.id).unwrap();
+
+    let original = fs::read_to_string(&path).unwrap();
+    let changed = original.replace("medium", "high");
+    assert_ne!(changed, original);
+    for live in [
+        changed,
+        format!("{original}\n[projects.demo]\ntrust_level = 'trusted'\n"),
+    ] {
+        write(&path, &live);
+        let snapshot = Paths::test(dir.path()).list(app).unwrap();
+        assert_eq!(snapshot.active_id.as_ref(), Some(&imported.id));
+        assert_eq!(fs::read_to_string(&path).unwrap(), live);
+    }
+}
+
+#[test]
+fn codex_reopen_rejects_changed_connection_and_profile_overrides() {
+    let (dir, paths) = fixture();
+    let app = AppId::Codex;
+    let path = paths.config(app);
+    paths.save(app, profile(), true).unwrap();
+    paths.import(app).unwrap();
+    let original = fs::read_to_string(&path).unwrap();
+    for changed in [
+        original.replace("test-key", "another-key"),
+        original.replace("test-model", "another-model"),
+        original.replace("api.example.com", "other.example.com"),
+        original.replace("responses", "chat"),
+        format!("openai_base_url = 'https://other.example.com'\n{original}"),
+        format!("profile = 'work'\n{original}\n[profiles.work]\nmodel_provider = 'another'\n"),
+    ] {
+        write(&path, &changed);
+        let snapshot = Paths::test(dir.path()).list(app).unwrap();
+        assert!(snapshot.active_id.is_none());
+    }
+}
+
 #[test]
 fn codex_preserves_tokens_shared_settings_comments_and_custom_paths() {
     let (_dir, paths) = fixture();
