@@ -613,8 +613,22 @@ test("CLI updates start in their own terminal tabs", async ({ page }) => {
   await expect(page.getByRole("tab", { name: "终端 1" })).toBeVisible();
 });
 
+test("macOS source builds skip the release updater", async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "platform", { value: "MacIntel" });
+  });
+  await page.reload();
+  await expect(page.getByText(/本机编译/)).toBeVisible();
+  await expect(page.getByRole("button", { name: /版本更新/ })).toHaveCount(0);
+  const calls = await page.evaluate(() => (window as any).testCalls.map((c: any) => c.command));
+  expect(calls).not.toContain("check_for_updates");
+});
+
 test("the rolling release is checked automatically and installs only after confirmation", async ({ page }) => {
-  await page.addInitScript(() => { (window as any).updateBuild = 42; });
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "platform", { value: "Win32" });
+    (window as any).updateBuild = 42;
+  });
   await page.reload();
   const entry = page.getByRole("button", { name: "版本更新，发现新版" });
   await expect(entry).toBeVisible();

@@ -30,7 +30,9 @@
 
 ## 使用
 
-运行 `ApiConfigTool.exe`，选择应用，点击“添加提供商”，填写服务商给出的完整地址、密钥和模型。点击“保存并启用”后重启对应应用或会话。
+Windows 用户运行 `ApiConfigTool.exe`。Mac 用户先按下方说明在本机生成并打开 `API Config Tool.app`。[macOS 本机编译与打包](#macos-本机编译与打包)
+
+打开工具后，选择应用，点击“添加提供商”，填写服务商给出的完整地址、密钥和模型。点击“保存并启用”后重启对应应用或会话。
 
 ![配置编辑器](docs/images/provider-editor.png)
 
@@ -116,17 +118,34 @@
 
 配置工具会使用当前配置的 API Key 探测 `GET /api/usage/topup/info`。只有服务端返回已启用的在线支付方式时，余额刷新按钮旁才显示“充值”。充值金额按美元整数处理，创建订单后在工具内展示支付二维码。yansdapi 和 lumikeji 提供对应的 `GET /api/usage/topup/info` 与 `POST /api/usage/topup`，由 API 令牌鉴权并复用站点已有的易支付回调。
 
-### 下载 macOS 版本
+### Windows 下载与更新
 
-GitHub Releases 固定使用 `v1.0`，每次三个平台构建成功后更新同一 Release 的说明与同名附件，不自动递增版本号。标签仅在不存在时创建，已有标签保持不变，避免本地拉取时发生标签冲突。Release 说明中的构建提交与源码链接对应本次程序，GitHub 自动生成的源码压缩包对应固定标签的提交。应用内部按工具链要求使用 `1.0.0`。
+GitHub Actions 在 Windows x64 上构建，发布 `ApiConfigTool.exe` 和仅包含该程序的 ZIP。每次构建成功后更新固定的 `v1.0` Release。Release 说明中的提交链接对应本次构建，GitHub 自动生成的源码压缩包对应固定标签的提交。应用内部版本为 `1.0.0`。[下载 Windows 版](https://github.com/yansd001/ApiConfigTool/releases/tag/v1.0)
 
-桌面应用启动时会自动检查该 Release 的构建号，左下角显示检查结果。点击版本入口可以重新检查，或选择“更新并重启”。确认后应用下载对应平台的更新包，校验 SHA-256 后替换程序并重启。重启会结束内置终端会话。
+Windows 版启动时会自动检查该 Release 的构建号，左下角显示检查结果。点击版本入口可以重新检查，或选择“更新并重启”。确认后应用下载新版 EXE，校验 SHA-256 后替换程序并重启。重启会结束内置终端会话。
 
-发布附件仅提供 ZIP、DMG 和 EXE，工作流会在上传成功后清理该 Release 中其他类型的旧附件。ZIP 解压后只有 Windows 的 `ApiConfigTool.exe` 或 macOS 的 `API Config Tool.app`，不附带 README、docs 或 licenses 文件夹。第三方许可内置于程序，不再单独上传 TXT。GitHub 自动提供的源码下载入口仍会显示。
+### macOS 本机编译与打包
 
-提供 Windows x64、macOS Apple Silicon（`macos-arm64`）和 Intel（`macos-x64`）。Mac 用户可下载 DMG 拖动安装，也可下载仅包含 `.app` 的 ZIP；最低系统版本为 macOS 11。
+Apple Silicon 和 Intel Mac 均可在本机编译。请在原生终端使用与芯片匹配的 Node.js 和 Rust 工具链，脚本会按本机工具链生成应用，个人使用无需 Apple 开发者证书。
 
-当前 macOS 构建未使用 Apple Developer ID 签名或公证，首次打开可能需要在“系统设置 → 隐私与安全性”允许打开。
+1. 在“终端”运行 `xcode-select --install` 并等待 Xcode Command Line Tools 安装完成。安装 Node.js 22.12 或更高版本（含 npm）和 Rust stable（含 Cargo），然后重新打开终端。[Node.js 下载](https://nodejs.org/zh-cn/download) · [Rust 安装](https://rustup.rs/)
+2. 获取当前源码并执行打包脚本。第一次构建需要联网下载依赖。
+
+   ```sh
+   git clone https://github.com/yansd001/ApiConfigTool.git
+   cd ApiConfigTool
+   bash scripts/build-macos.sh
+   ```
+
+3. 构建完成后，终端会显示应用和 DMG 的实际路径。使用默认输出目录时，可直接打开应用。
+
+   ```sh
+   open "src-tauri/target/release/bundle/macos/API Config Tool.app"
+   ```
+
+   要安装到“应用程序”，也可以在 Finder 打开 `src-tauri/target/release/bundle/dmg/` 下的 DMG，将其中的应用拖入“应用程序”。
+
+后续更新时，在源码目录执行 `git pull --ff-only` 和 `bash scripts/build-macos.sh`，退出旧版本后打开新构建或替换“应用程序”里的旧副本。使用过旧版 Release 安装包的用户也可按此方式更新。
 
 ### 配置文件
 
@@ -150,14 +169,13 @@ Codex 向 `model_providers.custom.experimental_bearer_token` 写入第三方密�
 
 ## 开发和构建
 
-需要 Node.js 22.12+、Rust stable；Windows 需要 C++ Build Tools 和 WebView2 Runtime。macOS 需要 Xcode Command Line Tools；其他依赖见 [Tauri 系统依赖](https://v2.tauri.app/start/prerequisites/)。发布流水线在 Windows、macOS ARM 与 Intel runner 上安装依赖、构建和打包，全部成功后更新固定的 `v1.0` Release。发布流程不运行单元测试、浏览器测试或原生程序验证。
+需要 Node.js 22.12+ 和 Rust stable。Windows 需要 C++ Build Tools 和 WebView2 Runtime，macOS 需要 Xcode Command Line Tools。在项目目录运行以下命令可从源码启动桌面开发版。[Tauri 系统依赖](https://v2.tauri.app/start/prerequisites/)
 
 ```powershell
 npm ci
 npm run dev             # 桌面程序
 npm run dev:renderer    # 浏览器界面预览，不读写本机配置
 npm run build           # Windows 可执行文件，无安装包
-npm run tauri -- build --bundles app,dmg  # 在 macOS 上生成 .app 与 DMG
 ```
 
 也可运行 `build-exe.bat`，输出目录中只有 `publish/ApiConfigTool.exe`，开源许可内置于程序。Windows 版使用系统 WebView2，自动发布流程使用 Tauri 构建。

@@ -22,8 +22,6 @@ struct Update {
 fn platform_asset() -> Result<&'static str> {
     match (std::env::consts::OS, std::env::consts::ARCH) {
         ("windows", "x86_64") => Ok("ApiConfigTool.exe"),
-        ("macos", "aarch64") => Ok("ApiConfigTool-macos-arm64-v1.0.zip"),
-        ("macos", "x86_64") => Ok("ApiConfigTool-macos-x64-v1.0.zip"),
         _ => Err("此平台暂未提供自动更新包。".into()),
     }
 }
@@ -128,45 +126,7 @@ fn replace_app(package: &Path) -> Result<()> {
     Ok(())
 }
 
-#[cfg(target_os = "macos")]
-fn replace_app(package: &Path) -> Result<()> {
-    use std::{ffi::CString, os::unix::ffi::OsStrExt, process::Command};
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let bundle = exe
-        .ancestors()
-        .nth(3)
-        .filter(|p| {
-            p.extension().is_some_and(|ext| ext == "app")
-                && exe.starts_with(p.join("Contents/MacOS"))
-        })
-        .ok_or("请从已安装的 API Config Tool.app 中更新。")?;
-    let staging = tempfile::tempdir_in(bundle.parent().ok_or("无法定位应用目录。")?)
-        .map_err(|e| format!("无法写入应用目录，请先将应用移出磁盘映像：{e}"))?;
-    let unpacked = Command::new("/usr/bin/ditto")
-        .args(["-x", "-k"])
-        .arg(package)
-        .arg(staging.path())
-        .status()
-        .map_err(|e| format!("无法解压更新包：{e}"))?;
-    let new_bundle = staging.path().join("API Config Tool.app");
-    let binary = exe.strip_prefix(bundle).map_err(|_| "无法定位应用程序。")?;
-    if !unpacked.success() || !new_bundle.join(binary).is_file() {
-        return Err("更新包缺少完整的应用程序。".into());
-    }
-    let from = CString::new(new_bundle.as_os_str().as_bytes()).map_err(|e| e.to_string())?;
-    let to = CString::new(bundle.as_os_str().as_bytes()).map_err(|e| e.to_string())?;
-    // Both paths are on the same volume. Swap whole bundles so an interruption
-    // cannot leave an empty installation or mix resources from different builds.
-    if unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_SWAP) } != 0 {
-        return Err(format!(
-            "无法替换应用程序：{}",
-            std::io::Error::last_os_error()
-        ));
-    }
-    Ok(())
-}
-
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(not(windows))]
 fn replace_app(_: &Path) -> Result<()> {
     Err("此平台暂未提供自动更新包。".into())
 }

@@ -12,6 +12,18 @@ import {
 } from "@/components/ui/dialog";
 
 export function AppUpdate() {
+  if (!desktop) return <span className="version">v{appVersion}</span>;
+  if (navigator.platform.startsWith("Mac")) {
+    return (
+      <span className="version" title="更新时拉取最新源码并重新运行 bash scripts/build-macos.sh">
+        v{appVersion} · 本机编译
+      </span>
+    );
+  }
+  return <ReleaseUpdate />;
+}
+
+function ReleaseUpdate() {
   const [open, setOpen] = useState(false);
   const [checking, setChecking] = useState(false);
   const [build, setBuild] = useState<number | null>(null);
@@ -20,7 +32,7 @@ export function AppUpdate() {
   const busy = useRef(false);
 
   const check = useCallback(async () => {
-    if (!desktop || busy.current) return;
+    if (busy.current) return;
     busy.current = true;
     setChecking(true);
     setError("");
@@ -55,7 +67,6 @@ export function AppUpdate() {
   }
 
   const current = `v${appVersion}${appBuild ? ` · #${appBuild}` : ""}`;
-  if (!desktop) return <span className="version">v{appVersion}</span>;
   const label = checking
     ? "检查中…"
     : error
