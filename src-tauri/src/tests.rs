@@ -466,6 +466,56 @@ fn codex_preserves_tokens_shared_settings_comments_and_custom_paths() {
     assert_eq!(auth["tokens"]["access_token"], "official-token");
     assert!(auth.get("OPENAI_API_KEY").is_none());
 }
+
+#[test]
+fn codex_keeps_subscription_auth_when_tokens_are_stored_outside_auth_json() {
+    let (_dir, paths) = fixture();
+    let auth_path = paths.codex.join("auth.json");
+    let auth = r#"{"auth_mode":"chatgpt","other":"preserve"}"#;
+    write(&auth_path, auth);
+    write(
+        &paths.config(AppId::Codex),
+        "model_provider = 'custom'\nmodel = 'test-model'\n[model_providers.custom]\nname = 'Local API'\nbase_url = 'https://api.example.com/v1'\nexperimental_bearer_token = 'test-key'\nwire_api = 'responses'\nrequires_openai_auth = false\n",
+    );
+
+    let imported = paths.import(AppId::Codex).unwrap();
+    assert!(imported.profiles[0]
+        .config_text
+        .as_deref()
+        .unwrap()
+        .contains("requires_openai_auth = true"));
+    assert!(fs::read_to_string(paths.config(AppId::Codex))
+        .unwrap()
+        .contains("requires_openai_auth = false"));
+    let activated = paths
+        .activate(AppId::Codex, &imported.profiles[0].id)
+        .unwrap();
+
+    assert!(activated.active_id.is_some());
+    let config = fs::read_to_string(paths.config(AppId::Codex)).unwrap();
+    assert!(config.contains("requires_openai_auth = true"));
+    assert_eq!(fs::read_to_string(auth_path).unwrap(), auth);
+}
+
+#[test]
+fn codex_preserves_imported_openai_auth_requirement_without_auth_json() {
+    let (_dir, paths) = fixture();
+    write(
+        &paths.config(AppId::Codex),
+        "model_provider = 'custom'\nmodel = 'test-model'\n[model_providers.custom]\nname = 'Local API'\nbase_url = 'https://api.example.com/v1'\nexperimental_bearer_token = 'test-key'\nwire_api = 'responses'\nrequires_openai_auth = true\n",
+    );
+
+    let imported = paths.import(AppId::Codex).unwrap();
+    let activated = paths
+        .activate(AppId::Codex, &imported.profiles[0].id)
+        .unwrap();
+
+    assert!(activated.active_id.is_some());
+    let config = fs::read_to_string(paths.config(AppId::Codex)).unwrap();
+    assert!(config.contains("requires_openai_auth = true"));
+    assert!(!paths.codex.join("auth.json").exists());
+}
+
 #[test]
 fn malformed_live_file_and_profile_conflict_are_never_overwritten() {
     let (_dir, paths) = fixture();

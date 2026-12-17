@@ -241,6 +241,25 @@ fn check_codex_profile(doc: &DocumentMut, p: &Profile) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn has_chatgpt_auth(auth: &Value) -> bool {
+    matches!(
+        auth.get("auth_mode").and_then(Value::as_str),
+        Some("chatgpt" | "chatgptAuthTokens" | "personalAccessToken")
+    ) || auth
+        .get("tokens")
+        .and_then(Value::as_object)
+        .is_some_and(|tokens| {
+            ["access_token", "refresh_token", "id_token"]
+                .iter()
+                .any(|key| {
+                    tokens
+                        .get(*key)
+                        .and_then(Value::as_str)
+                        .is_some_and(|token| !token.is_empty())
+                })
+        })
+}
+
 pub fn projection(paths: &Paths, app: AppId, p: &Profile) -> Result<Vec<Edit>> {
     let mut main = Edit::load(paths.config(app))?;
     let source = p.config_text.as_deref();
@@ -263,24 +282,17 @@ pub fn projection(paths: &Paths, app: AppId, p: &Profile) -> Result<Vec<Edit>> {
             if auth_obj.get("auth_mode").and_then(Value::as_str) == Some("apikey") {
                 auth_obj.remove("auth_mode");
             }
-            let login = auth_obj
-                .get("tokens")
-                .and_then(Value::as_object)
-                .is_some_and(|tokens| {
-                    ["access_token", "refresh_token", "id_token"]
-                        .iter()
-                        .any(|k| {
-                            tokens
-                                .get(*k)
-                                .and_then(Value::as_str)
-                                .is_some_and(|s| !s.is_empty())
-                        })
-                });
             let original_id = doc
                 .get("model_provider")
                 .and_then(Item::as_str)
                 .unwrap_or("custom")
                 .to_string();
+            let existing_requirement = doc
+                .get("model_providers")
+                .and_then(|providers| providers.get(&original_id))
+                .and_then(|provider| provider.get("requires_openai_auth"))
+                .and_then(Item::as_bool)
+                .unwrap_or(false);
             let source_provider = if source.is_some() {
                 doc.get("model_providers")
                     .and_then(|v| v.get(&original_id))
@@ -288,6 +300,7 @@ pub fn projection(paths: &Paths, app: AppId, p: &Profile) -> Result<Vec<Edit>> {
             } else {
                 None
             };
+            let login = has_chatgpt_auth(&auth_value) || existing_requirement;
             doc["model_provider"] = value("custom");
             doc.remove("forced_login_method");
             doc["model"] = value(&p.model);

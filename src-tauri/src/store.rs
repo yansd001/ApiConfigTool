@@ -412,11 +412,21 @@ impl Paths {
                 .and_then(|p| p.get_mut(&id))
                 .and_then(toml_edit::Item::as_table_like_mut)
             {
-                if !provider.contains_key("experimental_bearer_token") {
-                    let auth = files::json_or_empty(&files::read(&self.codex.join("auth.json"))?)?;
+                let needs_api_key = !provider.contains_key("experimental_bearer_token");
+                let auth = match files::read(&self.codex.join("auth.json"))
+                    .and_then(|bytes| files::json_or_empty(&bytes))
+                {
+                    Ok(auth) => auth,
+                    Err(error) if needs_api_key => return Err(error),
+                    Err(_) => serde_json::json!({}),
+                };
+                if needs_api_key {
                     if let Some(key) = auth["OPENAI_API_KEY"].as_str() {
                         provider.insert("experimental_bearer_token", toml_edit::value(key));
                     }
+                }
+                if config::has_chatgpt_auth(&auth) {
+                    provider.insert("requires_openai_auth", toml_edit::value(true));
                 }
             }
             source = doc.to_string();
