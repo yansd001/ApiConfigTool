@@ -9,6 +9,17 @@ mod platform;
 #[path = "windows.rs"]
 mod platform;
 
+static CHATGPT_OPERATION: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ChatGPTStatus {
+    NotInstalled,
+    Latest,
+    Available,
+    External,
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Client {
@@ -54,6 +65,15 @@ pub async fn running_clients() -> Result<Vec<Client>> {
 
 #[tauri::command]
 pub async fn launch_client(client: Client, restart: bool) -> Result<()> {
+    let _chatgpt = if client == Client::ChatGPT {
+        Some(
+            CHATGPT_OPERATION
+                .try_lock()
+                .map_err(|_| "正在操作 ChatGPT，请稍候。")?,
+        )
+    } else {
+        None
+    };
     static LAUNCH: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _guard = LAUNCH
         .try_lock()
@@ -66,6 +86,33 @@ pub async fn launch_client(client: Client, restart: bool) -> Result<()> {
     .map_err(|_| "无法打开桌面应用。")?
 }
 
+#[tauri::command]
+pub async fn check_chatgpt_update() -> Result<ChatGPTStatus> {
+    #[cfg(windows)]
+    return platform::check_chatgpt_update().await;
+    #[cfg(target_os = "macos")]
+    return tauri::async_runtime::spawn_blocking(platform::check_chatgpt_update)
+        .await
+        .map_err(|_| "无法检查 ChatGPT 更新。")?;
+    #[cfg(not(any(windows, target_os = "macos")))]
+    Err("此功能支持 Windows 和 macOS。".into())
+}
+
+#[tauri::command]
+pub async fn install_or_update_chatgpt() -> Result<String> {
+    let _guard = CHATGPT_OPERATION
+        .try_lock()
+        .map_err(|_| "正在操作 ChatGPT，请稍候。")?;
+    #[cfg(windows)]
+    return platform::install_or_update_chatgpt().await;
+    #[cfg(target_os = "macos")]
+    return tauri::async_runtime::spawn_blocking(platform::install_or_update_chatgpt)
+        .await
+        .map_err(|_| "无法安装或更新 ChatGPT。")?;
+    #[cfg(not(any(windows, target_os = "macos")))]
+    platform::install_or_update_chatgpt()
+}
+
 #[cfg(not(any(windows, target_os = "macos")))]
 mod platform {
     use super::*;
@@ -73,6 +120,9 @@ mod platform {
         Ok(Vec::new())
     }
     pub fn launch(_: Client, _: bool) -> Result<()> {
+        Err("此功能支持 Windows 和 macOS。".into())
+    }
+    pub fn install_or_update_chatgpt() -> Result<String> {
         Err("此功能支持 Windows 和 macOS。".into())
     }
 }

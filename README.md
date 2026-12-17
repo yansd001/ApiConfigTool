@@ -43,6 +43,13 @@ Windows 用户运行 `ApiConfigTool.exe`。Mac 用户先按下方说明在本机
 - 源码编辑必须通过校验；手动源码作为完整配置保存和启用，其中的额外字段与删除操作会生效。
 - 切换后不需要工具持续运行。没有常驻 API 转发服务。
 
+### 安装或更新 ChatGPT 桌面应用
+
+进入 Codex 页时，工具会在后台检查 ChatGPT 的安装状态和可用更新，停留在该页期间每 10 分钟检查一次。未安装时显示“安装 ChatGPT”。已安装时可点击“检查更新”，有新版时才会显示“更新 ChatGPT”，旁边的刷新图标可重新检查。只有点击安装或更新按钮才会下载。更新时会强制退出 ChatGPT 并静默安装，未保存内容将丢失。完成后重新打开应用。
+
+- Windows 通过 WinGet 从 [Microsoft Store](https://apps.microsoft.com/detail/9PLM9XGG6VKS) 安装 OpenAI 发布的 ChatGPT，并自动接受该来源和软件包的协议。若缺少 WinGet，请在商店中安装或更新“应用安装程序”。
+- macOS 通过 [Homebrew](https://brew.sh/) 安装或更新 [ChatGPT](https://formulae.brew.sh/cask/chatgpt)。其他渠道安装的版本请在 ChatGPT 内检查更新。
+
 ### 让 Codex 历史会话使用当前配置
 
 Codex 恢复对话时可能沿用会话保存的提供商、模型和推理强度。遇到新会话正常、旧会话仍请求旧模型时，先等正在执行的任务结束，完全退出 Codex 桌面端、终端中的 Codex 和使用 Codex 扩展的编辑器，再进行以下操作。

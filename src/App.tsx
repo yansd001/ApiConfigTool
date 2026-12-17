@@ -98,7 +98,8 @@ export default function App() {
   const [editorTab, setEditorTab] = useState<"basic" | "balance">("basic");
   const [deleting, setDeleting] = useState<Profile | null>(null);
   const [error, setError] = useState("");
-  const [clientError, setClientError] = useState("");
+  const [clientError, setClientError] = useState<{ app: AppId; message: string } | null>(null);
+  const [installingChatGPT, setInstallingChatGPT] = useState(false);
   const [autoSync, setAutoSync] = useState(
     () => localStorage.getItem(syncPreference) !== "false",
   );
@@ -248,6 +249,18 @@ export default function App() {
       setBusy(false);
     }
   }
+  async function installOrUpdateChatGPT() {
+    setInstallingChatGPT(true);
+    setClientError(null);
+    setToast("");
+    try {
+      setToast(await api.installOrUpdateChatGPT());
+    } catch (e) {
+      setClientError({ app: "codex", message: errorText(e) });
+    } finally {
+      setInstallingChatGPT(false);
+    }
+  }
   const rows = visibleProfiles(
     snapshot?.profiles ?? [],
     search,
@@ -276,7 +289,15 @@ export default function App() {
           app={app}
           actions={
             <>
-              {!isServiceApp(app) && <ClientActions app={app} disabled={busy} onError={setClientError} />}
+              {!isServiceApp(app) && <ClientActions
+                app={app}
+                disabled={busy}
+                installingChatGPT={installingChatGPT}
+                onInstallChatGPT={installOrUpdateChatGPT}
+                onNotice={setToast}
+                onError={(message) => setClientError(message ? { app, message } : null)}
+              />}
+              <div className="flex items-center gap-[inherit]">
               <Button
                 variant="quiet"
                 disabled={busy || loading || !desktop}
@@ -291,6 +312,7 @@ export default function App() {
                 <Plus size={16} />
                 添加提供商
               </Button>
+              </div>
             </>
           }
         />
@@ -426,10 +448,10 @@ export default function App() {
                 />
               </Button>
             </div>
-            {!isServiceApp(app) && clientError && (
+            {clientError?.app === app && (
               <div className="error-message page-error" role="alert">
-                {clientError}
-                <Button variant="quiet" size="compact" onClick={() => setClientError("")}>
+                {clientError.message}
+                <Button variant="quiet" size="compact" onClick={() => setClientError(null)}>
                   关闭
                 </Button>
               </div>

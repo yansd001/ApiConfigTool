@@ -269,14 +269,14 @@
   flex-direction: column;
 }
 .page-header {
-  height: 64px;
+  min-height: 64px;
   flex-shrink: 0;
   border-bottom: 1px solid hsl(var(--border));
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 15px;
-  padding: 0 30px;
+  padding: 6px 30px;
 }
 .page-header-title {
   display: flex;
@@ -1169,8 +1169,6 @@
     width: 185px;
   }
   .page-header {
-    height: auto;
-    min-height: 64px;
     padding: 6px 20px;
   }
   .page-content {

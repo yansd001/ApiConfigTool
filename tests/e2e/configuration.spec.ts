@@ -82,6 +82,7 @@ async function mockDesktop(
     let launchCount = 0;
     let recentProjects = ["C:\\已有项目"];
     (window as any).runningClients = runningClients;
+    (window as any).chatGPTUpdateStatus = "latest";
     (window as any).__TAURI_INTERNALS__ = {
       metadata: {
         currentWindow: { label: "main" },
@@ -134,6 +135,17 @@ async function mockDesktop(
           return;
         }
         if (command === "running_clients") return [...runningClients];
+        if (command === "check_chatgpt_update") {
+          if ((window as any).chatGPTCheckError)
+            throw (window as any).chatGPTCheckError;
+          return (window as any).chatGPTUpdateStatus;
+        }
+        if (command === "install_or_update_chatgpt") {
+          if ((window as any).chatGPTInstallError)
+            throw (window as any).chatGPTInstallError;
+          (window as any).chatGPTUpdateStatus = "latest";
+          return "ChatGPT 已更新。";
+        }
         if (command === "launch_client") {
           if ((window as any).launchError) throw (window as any).launchError;
           runningClients.add(args.client);
@@ -650,6 +662,73 @@ test("desktop actions follow the selected page and local app state", async ({
   });
   await button("打开 Claude").click();
   await expect(button("重启 Claude")).toBeEnabled();
+});
+
+test("ChatGPT update runs only after the Store check reports an update", async ({
+  page,
+}) => {
+  const header = page.locator(".page-header");
+  const check = header.getByRole("button", {
+    name: "检查 ChatGPT 更新",
+    exact: true,
+  });
+  await expect(check).toBeVisible();
+  await check.click();
+  await expect(page.getByText("ChatGPT 暂无可用更新。")).toBeVisible();
+  await expect(header.getByRole("button", { name: "更新 ChatGPT" })).toHaveCount(
+    0,
+  );
+  await page.evaluate(() => {
+    (window as any).chatGPTCheckError = "无法连接 Microsoft Store";
+  });
+  await check.click();
+  const retry = header.getByRole("button", {
+    name: "检查 ChatGPT 更新",
+    exact: true,
+  });
+  await expect(check).toContainText("检查失败，重试");
+  await expect(header.getByRole("button", { name: "更新 ChatGPT" })).toHaveCount(
+    0,
+  );
+  await page.evaluate(() => {
+    (window as any).chatGPTCheckError = "";
+  });
+  await retry.click();
+  await expect(page.getByText("ChatGPT 暂无可用更新。")).toBeVisible();
+  expect(
+    await page.evaluate(() =>
+      (window as any).testCalls.some(
+        (entry: any) => entry.command === "install_or_update_chatgpt",
+      ),
+    ),
+  ).toBe(false);
+
+  await page.evaluate(() => {
+    (window as any).chatGPTUpdateStatus = "available";
+  });
+  await check.click();
+  await expect(page.getByText("ChatGPT 有新版本可用。")).toBeVisible();
+  const update = header.getByRole("button", {
+    name: "更新 ChatGPT",
+    exact: true,
+  });
+  await expect(update).toBeEnabled();
+  await expect(update).toHaveAttribute(
+    "title",
+    "更新会强制退出 ChatGPT 并静默安装，未保存的内容将丢失",
+  );
+  await update.click();
+  await expect(page.getByText("ChatGPT 已更新。")).toBeVisible();
+  await expect(check).toBeVisible();
+  await expect(update).toHaveCount(0);
+  expect(
+    await page.evaluate(
+      () =>
+        (window as any).testCalls.filter(
+          (entry: any) => entry.command === "install_or_update_chatgpt",
+        ).length,
+    ),
+  ).toBe(1);
 });
 
 test("terminal fills available width and resizes the active PTY", async ({

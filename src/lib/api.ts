@@ -12,6 +12,7 @@ export const apps = [
 ] as const;
 export type AppId = (typeof apps)[number];
 export type DesktopClient = "vscode" | "chatgpt" | "claude";
+export type ChatGPTStatus = "notInstalled" | "latest" | "available" | "external";
 export type Section = "providers" | "terminal" | "skills" | "workspace";
 export const appNames: Record<AppId, string> = {
   codex: "Codex",
@@ -193,6 +194,8 @@ export const api = {
   runningClients: () => invoke<DesktopClient[]>("running_clients"),
   launchClient: (client: DesktopClient, restart: boolean) =>
     invoke<void>("launch_client", { client, restart }),
+  checkChatGPTUpdate: () => invoke<ChatGPTStatus>("check_chatgpt_update"),
+  installOrUpdateChatGPT: () => invoke<string>("install_or_update_chatgpt"),
   list: (app: AppId) =>
     desktop
       ? invoke<Snapshot>("list_profiles", { app })

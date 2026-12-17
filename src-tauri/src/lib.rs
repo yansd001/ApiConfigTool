@@ -226,6 +226,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             clients::running_clients,
             clients::launch_client,
+            clients::check_chatgpt_update,
+            clients::install_or_update_chatgpt,
             dsh::harness_status,
             dsh::update::harness_check_version,
             dsh::harness_control,
